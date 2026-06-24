@@ -1,0 +1,12 @@
+
+
+RESOLUTION = "800x600"
+BIG_FONT = ("Cairo",18)
+MED_FONT = ("Cairo",16)
+SMA_FONT = ("Cairo",12)
+
+
+BUFFER_SIZE = 65536
+DEFAULT_HOST = '127.0.0.1'
+DEFAULT_PORT = 5001
+SAVE_DIR = 'Received Files'
