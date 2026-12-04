@@ -196,9 +196,9 @@ class FileTransferGUI(tk.Toplevel):
                 messagebox.showwarning("Keys Exist", "Kyber keys already exist in the folder.", parent=self)
                 return
 
-            # Placeholder: replace with your Kyber keygen code that returns secret_key, public_key
+            # keygen() writes both key files itself
             kyber_params = KyberParams.kyber1024()
-            sk, pk = keygen(kyber_pub_path,kyber_priv_path,kyber_params)
+            keygen(kyber_pub_path, kyber_priv_path, kyber_params)
 
 
 

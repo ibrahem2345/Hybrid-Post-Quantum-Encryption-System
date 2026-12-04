@@ -133,22 +133,6 @@ BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
 def b64decode(enc):
     out = bytearray()
-    for i in range(0, len(enc), 4):
-        quad = enc[i:i+4]
-        pad = quad.count('=')
-        quad = quad.rstrip('=')
-        buf = 0
-        for ch in quad:
-            buf = (buf << 6) | BASE64.index(ch)
-        buf <<= (4 - len(quad)) * 6
-        for j in range(16, -1, -8):
-            if j//8 < len(quad)-1:
-                out.append((buf >> j) & 0xFF)
-    return bytes(out)
-
-
-def b64decode(enc):
-    out = bytearray()
     enc = enc.replace('=', '')
     missing_padding = -len(enc) % 4
     enc += 'A' * missing_padding
