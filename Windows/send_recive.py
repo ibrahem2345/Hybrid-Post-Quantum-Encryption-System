@@ -3,7 +3,6 @@ from tkinter import ttk, filedialog, messagebox
 import socket
 import os
 import threading
-import json
 import zipfile
 from datetime import datetime
 
@@ -13,6 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from Algorithms.Kyber_module import *
 from CONFIG import *
+from Windows.transfer_utils import send_archive, receive_and_extract
 
 
 class FileTransferGUI(tk.Toplevel):
@@ -112,6 +112,13 @@ class FileTransferGUI(tk.Toplevel):
         # Disable text widget again to prevent editing
         self.log_text.config(state='disabled')
         self.update_idletasks()
+
+    def show_progress(self, done, total):
+        progress = (done / total) * 100
+        self.progress_var.set(progress)
+        self.log(f"Progress: {progress:.2f}%")
+        self.update_idletasks()
+
     #to run sending on a thread
     def threaded_send(self):
         threading.Thread(target=self.send_files, daemon=True).start()
@@ -229,30 +236,8 @@ class FileTransferGUI(tk.Toplevel):
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                 s.connect((self.host_var.get(), int(self.port_var.get())))
 
-                # Send metadata
-                metadata = {
-                    "filename": os.path.basename(zip_path),
-                    "filesize": os.path.getsize(zip_path)
-                }
-                metadata_json = json.dumps(metadata)
-                s.send(f"{len(metadata_json):10d}".encode())
-                s.send(metadata_json.encode())
-
-                # Send file data
-                with open(zip_path, 'rb') as f:
-                    data = f.read()
-                    total_sent = 0
-                    total_size = len(data)
-
-                    while total_sent < total_size:
-                        sent = s.send(data[total_sent:total_sent + BUFFER_SIZE])
-                        if sent == 0:
-                            raise RuntimeError("Socket connection broken")
-                        total_sent += sent
-                        progress = (total_sent / total_size) * 100
-                        self.progress_var.set(progress)
-                        self.log(f"Progress: {progress:.2f}%")
-                        self.update_idletasks()
+                # Send metadata and file data
+                send_archive(s, zip_path, on_progress=self.show_progress)
 
                 self.log(f"Files sent successfully!")
 
@@ -275,43 +260,9 @@ class FileTransferGUI(tk.Toplevel):
                     self.log(f"Connection from {addr}")
 
                     try:
-                        # Receive metadata length
-                        metadata_len = int(conn.recv(10).decode().strip())
-
-                        # Receive metadata
-                        metadata = json.loads(conn.recv(metadata_len).decode())
-
-                        # Receive file data
-                        received_data = b""
-                        received_size = 0
-                        file_size = metadata['filesize']
-
-                        while received_size < file_size:
-                            chunk = conn.recv(BUFFER_SIZE)
-                            if not chunk:
-                                break
-                            received_data += chunk
-                            received_size += len(chunk)
-                            progress = (received_size / file_size) * 100
-                            self.progress_var.set(progress)
-                            self.log(f"Progress: {progress:.2f}%")
-                            self.update_idletasks()
-
-                        # Save received zip file
-                        os.makedirs(SAVE_DIR, exist_ok=True)
-                        zip_path = os.path.join(SAVE_DIR, metadata['filename'])
-                        with open(zip_path, 'wb') as f:
-                            f.write(received_data)
-
-                        # Extract zip file
-                        extract_dir = os.path.join(SAVE_DIR, os.path.splitext(metadata['filename'])[0])
-                        os.makedirs(extract_dir, exist_ok=True)
-
-                        with zipfile.ZipFile(zip_path, 'r') as zipf:
-                            zipf.extractall(extract_dir)
-
-                        # Clean up zip file
-                        os.remove(zip_path)
+                        # Receive the zip file (validated header, streamed to disk),
+                        # extract it into its own folder and remove the zip file
+                        receive_and_extract(conn, SAVE_DIR, on_progress=self.show_progress)
 
                         self.log(f"\nFiles received successfully!")
                         self.log(f"Files extracted to: {SAVE_DIR}")
