@@ -1,4 +1,5 @@
 import math
+import os
 import random
 from fractions import Fraction
 from qiskit import QuantumCircuit, transpile
@@ -33,7 +34,7 @@ def quantum_shor(n=None, max_attempts=20, use_ibm_hardware=False, ibm_token=None
             raise ValueError("IBM Quantum API token required")
         try:
             _ibm_service = QiskitRuntimeService(channel="ibm_quantum_platform",
-                                                token=ibm_token, instance='college')
+                                                token=ibm_token, instance=os.environ.get("IBM_QUANTUM_INSTANCE", "college"))
             _ibm_backend = _ibm_service.least_busy(operational=True, simulator=False)
             print(f"Connected to IBM Quantum backend: {_ibm_backend.name}")
         except Exception:
@@ -89,7 +90,9 @@ def find_period_quantum(a, n, use_ibm_hardware=False):
         exponent = 2**i
         controlled_modular_exp(qc, i, list(range(counting_qubits, counting_qubits + work_qubits)), a, exponent, n)
 
-    inverse_qft(qc, list(range(counting_qubits)))
+    # Counting qubit i controls a^(2^i), so qubit 0 is the least significant bit
+    # of the phase. inverse_qft() expects the most significant qubit first.
+    inverse_qft(qc, list(reversed(range(counting_qubits))))
     qc.measure(range(counting_qubits), range(counting_qubits))
 
     shots = 4096 if use_ibm_hardware else 8192

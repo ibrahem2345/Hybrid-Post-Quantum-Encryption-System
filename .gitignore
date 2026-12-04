@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Runtime output of the application (may contain keys and plaintext)
+Keys/
+Encrypted Files/
+Decrypted Files/
+Received Files/
+transfer_*.zip

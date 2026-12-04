@@ -1,0 +1,10 @@
+# Runtime dependencies. The GUI also needs Tkinter, which ships with most
+# Python installers (on Debian/Ubuntu: sudo apt install python3-tk).
+#
+# Last tested with: Python 3.13, numpy 2.5, cryptography 50, qiskit 2.6,
+# qiskit-aer 0.18, qiskit-ibm-runtime 0.52.
+numpy>=1.24
+cryptography>=41
+qiskit>=1.4
+qiskit-aer>=0.15
+qiskit-ibm-runtime>=0.40

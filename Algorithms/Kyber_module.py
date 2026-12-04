@@ -1,7 +1,7 @@
 """
 CRYSTALS-Kyber Core Implementation (Educational Purposes Only)
 ==============================================================
-This code provides a standalone, educational implementation of the
+This code provides a standalone, educational implementation modelled on the
 CRYSTALS-Kyber post-quantum Key Encapsulation Mechanism (KEM).
 
 It focuses solely on Kyber's key generation, encapsulation, and decapsulation
@@ -10,17 +10,17 @@ functions, designed for clarity and correctness over performance.
 WARNING: This is for educational purposes only. Do not use in production!
 For production use, rely on audited implementations like those from NIST or PQClean.
 
-Key Features:
-- Proper polynomial arithmetic with NTT
-- Correct matrix generation from seeds
-- Proper compression/decompression
-- Better error handling
-- Educational comments throughout
+Differences from the standard (ML-KEM, FIPS 203), see docs/errata.md, item 5:
+- Polynomial multiplication uses a plain 256-point NTT, so it is cyclic
+  (modulo X^256 - 1); Kyber works modulo X^256 + 1
+- The public matrix is sampled without rejection sampling
+- Ciphertext coefficients are compressed but stored in 12 bits each
+- Keys and ciphertexts are not interoperable with ML-KEM
 
-Security Levels:
-- Kyber512: ~AES-128 equivalent (k=2, η₁=3, η₂=2)
-- Kyber768: ~AES-192 equivalent (k=3, η₁=2, η₂=2)
-- Kyber1024: ~AES-256 equivalent (k=4, η₁=2, η₂=2)
+Parameter sets (the names identify the parameters; no security level is claimed):
+- kyber512:  k=2, η₁=3, η₂=2
+- kyber768:  k=3, η₁=2, η₂=2
+- kyber1024: k=4, η₁=2, η₂=2
 """
 import base64
 import os
@@ -60,7 +60,7 @@ class KyberParams:
 # --- Polynomial Class ---
 class Polynomial:
     """
-    Represents a polynomial in the ring R_q = Z_q[X]/(X^n + 1).
+    Represents a polynomial in the ring Z_q[X]/(X^n - 1) (cyclic; Kyber uses X^n + 1).
     Coefficients are integers modulo KYBER_Q.
     """
     def __init__(self, coeffs: List[int]):
@@ -625,7 +625,9 @@ def decapsulate(secret_key_path: str, ct_path: str, params: KyberParams = KyberP
 
     ct_prime = KyberCiphertext(u_prime, v_prime)
 
-    ct_bytes = ct.to_bytes()
+    # Compare and hash the ciphertext bytes exactly as received. Re-serialising
+    # the parsed ciphertext here would accept other encodings of the same
+    # polynomials (a coefficient increased by q, extra trailing bytes).
     if ct_bytes == ct_prime.to_bytes():
         shared_secret_K = hashlib.sha3_256(bytes(decoded_m_prime) + hashlib.sha3_256(ct_bytes).digest()).digest()
     else:

@@ -73,7 +73,7 @@ def matrix2bytes(m):
 def add_round_key(s, k):
     for r in range(4):
         for c in range(4):
-            s[r][c] ^= k[r*4 + c]
+            s[r][c] ^= k[c*4 + r]
 
 def inv_sub_bytes(s):
     for r in range(4):
@@ -133,24 +133,8 @@ BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
 def b64decode(enc):
     out = bytearray()
-    for i in range(0, len(enc), 4):
-        quad = enc[i:i+4]
-        pad = quad.count('=')
-        quad = quad.rstrip('=')
-        buf = 0
-        for ch in quad:
-            buf = (buf << 6) | BASE64.index(ch)
-        buf <<= (4 - len(quad)) * 6
-        for j in range(16, -1, -8):
-            if j//8 < len(quad)-1:
-                out.append((buf >> j) & 0xFF)
-    return bytes(out)
-
-
-def b64decode(enc):
-    out = bytearray()
     enc = enc.replace('=', '')
-    missing_padding = 4 - (len(enc) % 4)
+    missing_padding = -len(enc) % 4
     enc += 'A' * missing_padding
 
     for i in range(0, len(enc), 4):
@@ -162,7 +146,7 @@ def b64decode(enc):
         out.append((buf >> 8) & 0xFF)
         out.append(buf & 0xFF)
 
-    return bytes(out[:-missing_padding]) if missing_padding != 4 else bytes(out)
+    return bytes(out[:-missing_padding]) if missing_padding else bytes(out)
 
 def aes_cbc_decrypt(ciphertext, key, iv):
     if len(key) != 16 or len(iv) != 16:

@@ -5,7 +5,55 @@ from tkinter import ttk, scrolledtext, messagebox
 from Algorithms.rsa_module import generate_rsa_keys, rsa_encrypt, rsa_decrypt
 from Algorithms.classical_shor import classical_shor
 from Algorithms.quantum_shor import quantum_shor
+import math
+import os
 import threading
+
+# Largest RSA key the window generates (rsa_module.generate_rsa_keys allows 4 to 16 bits).
+MAX_KEY_BITS = 16
+
+# quantum_shor() builds a circuit of 3 * ceil(log2(n)) qubits. The local Aer simulator
+# keeps the state vector in memory, up to 16 * 2**qubits bytes, which is 8 times more
+# for every extra key bit. Measured with qiskit-aer 0.18 on a 4-core machine with
+# 15 GB of RAM:
+#    8-bit key (24 qubits): 0.2 to 4.8 s per attack (30 attacks), about 0.5 GB of memory
+#    9-bit key (27 qubits): 17 to 45 s for each period-finding attempt, and an attack
+#                           makes up to 20 of them: four attacks took 36 to 123 s, a
+#                           fifth was stopped after 199 s; about 2.2 GB of memory
+#   10-bit key (30 qubits): rejected by Aer, a 16 GiB state vector does not fit
+# The simulated attack is therefore limited to keys of up to 8 bits.
+MAX_SIMULATOR_QUBITS = 24
+
+# quantum_shor() refuses circuits of more than 29 qubits on IBM hardware (keys of up to 9 bits).
+MAX_IBM_QUBITS = 29
+
+IBM_CREDENTIALS_HELP = (
+    "IBM Quantum API token not found.\n"
+    "Set the IBM_QUANTUM_TOKEN environment variable to your IBM Quantum Platform API key, "
+    "then start the application again. For example:\n"
+    "  Windows (PowerShell):  $env:IBM_QUANTUM_TOKEN = \"<your API key>\"\n"
+    "  Windows (cmd):         set IBM_QUANTUM_TOKEN=<your API key>\n"
+    "  Linux / macOS:         export IBM_QUANTUM_TOKEN=\"<your API key>\"\n"
+    "The instance name is read from IBM_QUANTUM_INSTANCE (default: college).\n"
+)
+
+
+def shor_qubits(n):
+    """Number of qubits quantum_shor() uses to factor n."""
+    return 3 * math.ceil(math.log2(n))
+
+
+def quantum_size_error(n, max_qubits, target):
+    """Return a message if factoring n needs more than max_qubits qubits, else None."""
+    qubits = shor_qubits(n)
+    if qubits <= max_qubits:
+        return None
+    return (f"The key is too large for {target}: n = {n} ({n.bit_length()} bits) needs "
+            f"{qubits} qubits and the limit is {max_qubits} qubits "
+            f"(keys of up to {max_qubits // 3} bits).\n"
+            "Generate a smaller key, or use the Classical Shor Attack, which accepts "
+            f"every key size up to {MAX_KEY_BITS} bits.\n")
+
 
 class ShorRSAApp(tk.Toplevel):
     def __init__(self):
@@ -95,8 +143,8 @@ class ShorRSAApp(tk.Toplevel):
             if key_size < 4:
                 messagebox.showerror("Error", "Key size should be at least 4 bits.",parent=self)
                 return
-            if key_size > 12:
-                messagebox.showerror("Error", "Key size too large for quantum simulation. Max allowed is 12 bits.",parent=self)
+            if key_size > MAX_KEY_BITS:
+                messagebox.showerror("Error", f"Key size too large. Max allowed is {MAX_KEY_BITS} bits.",parent=self)
                 return
             self.public_key, self.private_key = generate_rsa_keys(key_size)
             e, n = self.public_key
@@ -190,6 +238,10 @@ class ShorRSAApp(tk.Toplevel):
             messagebox.showerror("Error", "Generate RSA keys first.",parent=self)
             return
         _, n = self.public_key
+        size_error = quantum_size_error(n, MAX_SIMULATOR_QUBITS, "the local simulator")
+        if size_error:
+            self.update_attack_results(size_error)
+            return
         self.update_attack_results("Running Quantum Shor Attack (Simulated)...\n")
         try:
             p, q = quantum_shor(n)
@@ -202,8 +254,15 @@ class ShorRSAApp(tk.Toplevel):
             messagebox.showerror("Error", "Generate RSA keys first.",parent=self)
             return
         _, n = self.public_key
+        size_error = quantum_size_error(n, MAX_IBM_QUBITS, "the IBM hardware attack")
+        if size_error:
+            self.update_attack_results(size_error)
+            return
+        ibm_token = os.environ.get("IBM_QUANTUM_TOKEN", "").strip()
+        if not ibm_token:
+            self.update_attack_results(IBM_CREDENTIALS_HELP)
+            return
         self.update_attack_results("Running Quantum Shor Attack (IBM Hardware)...\n")
-        ibm_token = 'gq030YOBl57IxpxwjOjGiYfMRmjr2uUng58Ix9QfgoH9'
         try:
             p, q = quantum_shor(n, use_ibm_hardware=True, ibm_token=ibm_token)
             self.update_attack_results(f"IBM Quantum result: {p} * {q} = {n}\n")
