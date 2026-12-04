@@ -51,7 +51,7 @@ def quantum_size_error(n, max_qubits, target):
     return (f"The key is too large for {target}: n = {n} ({n.bit_length()} bits) needs "
             f"{qubits} qubits and the limit is {max_qubits} qubits "
             f"(keys of up to {max_qubits // 3} bits).\n"
-            "Generate a smaller key, or use the Classical Shor Attack, which works for "
+            "Generate a smaller key, or use the Classical Shor Attack, which accepts "
             f"every key size up to {MAX_KEY_BITS} bits.\n")
 
 
