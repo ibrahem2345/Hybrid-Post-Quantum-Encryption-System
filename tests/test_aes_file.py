@@ -2,10 +2,8 @@
 
 Algorithms/AES_file.py encrypts a file to Base64 text and
 Algorithms/AESdec_file.py restores it.  The block cipher is checked against
-the FIPS-197 vector and the CBC output against the cryptography library.
-One defect is recorded as a strict expected failure (see the tests marked
-``xfail``): the Base64 decoder mishandles input without ``=`` padding, so one
-third of all file sizes cannot be decrypted.
+the FIPS-197 vector, the CBC output against the cryptography library and the
+hand-written Base64 helpers against the standard library.
 """
 import base64
 import os
@@ -26,9 +24,10 @@ FIPS197_CIPHERTEXT = bytes.fromhex("69c4e0d86a7b0430d8cdb78070b4c55a")
 
 # The ciphertext of an n-byte file has 16 * (n // 16 + 1) bytes.  Its Base64
 # form carries no "=" padding exactly when that is a multiple of 3, i.e. when
-# n % 48 is in 32..47.  Those sizes hit the decoder defect and are kept apart.
-SIZES_THAT_WORK = [0, 1, 15, 16, 17, 31, 48, 100, 4096]
-SIZES_HIT_BY_BASE64_DEFECT = [32, 47, 80, 1000]
+# n % 48 is in 32..47.  An earlier version of the Base64 decoder could not
+# read such files, so those sizes keep a test of their own.
+SIZES_WITH_PADDED_BASE64 = [0, 1, 15, 16, 17, 31, 48, 100, 4096]
+SIZES_WITH_UNPADDED_BASE64 = [32, 47, 80, 1000]
 
 
 def write_input(directory, name, data):
@@ -47,7 +46,7 @@ def encrypt_then_decrypt(work_dir, name, data, key=KEY, iv=IV):
 
 # ---------------------------------------------------------------- round trips
 
-@pytest.mark.parametrize("size", SIZES_THAT_WORK)
+@pytest.mark.parametrize("size", SIZES_WITH_PADDED_BASE64)
 def test_round_trip(work_dir, size):
     data = random.Random(size).randbytes(size)
     assert encrypt_then_decrypt(work_dir, "data.bin", data) == data
@@ -175,30 +174,25 @@ def test_b64decode_of_padded_input_matches_standard_library():
     rng = random.Random(46)
     for length in range(1, 60):
         if length % 3 == 0:
-            continue  # unpadded Base64, see the expected failure below
+            continue  # unpadded Base64 has a test of its own below
         data = rng.randbytes(length)
         assert AESdec_file.b64decode(base64.b64encode(data).decode("ascii")) == data
 
 
-# ---------------------------------------------------------------- recorded defects
-
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="AESdec_file.b64decode appends three zero bytes when the input "
-                          "length is a multiple of 4 and carries no '=' padding")
 def test_b64decode_of_unpadded_input_matches_standard_library():
-    data = bytes(range(48))
-    assert AESdec_file.b64decode(base64.b64encode(data).decode("ascii")) == data
+    rng = random.Random(48)
+    for length in range(0, 61, 3):
+        data = rng.randbytes(length)
+        assert AESdec_file.b64decode(base64.b64encode(data).decode("ascii")) == data
 
 
-@pytest.mark.xfail(strict=True, raises=IndexError,
-                   reason="files whose size modulo 48 is 32..47 cannot be decrypted: the "
-                          "Base64 decoder defect leaves a partial 3-byte block that the "
-                          "block cipher rejects with IndexError")
-@pytest.mark.parametrize("size", SIZES_HIT_BY_BASE64_DEFECT)
+@pytest.mark.parametrize("size", SIZES_WITH_UNPADDED_BASE64)
 def test_round_trip_when_base64_has_no_padding(work_dir, size):
     data = random.Random(size).randbytes(size)
     assert encrypt_then_decrypt(work_dir, "data.bin", data) == data
 
+
+# ---------------------------------------------------------------- conformance
 
 def test_encrypt_block_matches_fips197_appendix_c1():
     assert AES_file.aes_encrypt_block(FIPS197_PLAINTEXT, FIPS197_KEY) == FIPS197_CIPHERTEXT

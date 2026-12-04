@@ -150,7 +150,7 @@ def b64decode(enc):
 def b64decode(enc):
     out = bytearray()
     enc = enc.replace('=', '')
-    missing_padding = 4 - (len(enc) % 4)
+    missing_padding = -len(enc) % 4
     enc += 'A' * missing_padding
 
     for i in range(0, len(enc), 4):
@@ -162,7 +162,7 @@ def b64decode(enc):
         out.append((buf >> 8) & 0xFF)
         out.append(buf & 0xFF)
 
-    return bytes(out[:-missing_padding]) if missing_padding != 4 else bytes(out)
+    return bytes(out[:-missing_padding]) if missing_padding else bytes(out)
 
 def aes_cbc_decrypt(ciphertext, key, iv):
     if len(key) != 16 or len(iv) != 16:
