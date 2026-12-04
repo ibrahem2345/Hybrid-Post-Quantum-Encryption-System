@@ -15,6 +15,7 @@ do not authenticate the peer and do not encrypt the stream.
 """
 import json
 import os
+import shutil
 import zipfile
 
 from CONFIG import BUFFER_SIZE
@@ -48,8 +49,9 @@ def safe_filename(name):
 
     Rejected: non-strings, empty names, "." and "..", anything containing a
     path separator ("/" or "\\"), a drive or stream separator (":") or a
-    control character, and names longer than MAX_FILENAME_LENGTH. Absolute
-    paths are covered by the separator and drive checks.
+    control character, names that are not valid Unicode text (a lone
+    surrogate) and names longer than MAX_FILENAME_LENGTH. Absolute paths are
+    covered by the separator and drive checks.
     """
     if not isinstance(name, str) or not name:
         raise TransferError("File name is missing or empty")
@@ -59,6 +61,10 @@ def safe_filename(name):
         raise TransferError("File name is too long")
     if any(ch in "/\\:" or ord(ch) < 32 for ch in name):
         raise TransferError(f"File name must not contain a path: {name!r}")
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        raise TransferError(f"File name is not valid Unicode text: {name!r}") from None
     return name
 
 
@@ -128,7 +134,11 @@ def receive_archive(conn, save_dir, on_progress=None, max_size=MAX_FILE_SIZE):
     Returns the path of the saved archive.
     """
     filename, file_size = read_header(conn, max_size)
+    return _receive_body(conn, save_dir, filename, file_size, on_progress)
 
+
+def _receive_body(conn, save_dir, filename, file_size, on_progress=None):
+    """Write the file_size bytes that follow the header to the new file save_dir/filename."""
     os.makedirs(save_dir, exist_ok=True)
     zip_path = os.path.join(save_dir, filename)
     try:
@@ -189,16 +199,34 @@ def safe_extract(zip_path, dest_dir, max_total_size=MAX_EXTRACTED_SIZE):
 
 
 def receive_and_extract(conn, save_dir, on_progress=None, max_size=MAX_FILE_SIZE):
-    """Receive one archive, extract it into save_dir/<archive name without
-    extension>/ and delete the temporary archive, whether extraction succeeded
-    or not. Returns the extraction directory.
+    """Receive one archive and extract it into the new folder
+    save_dir/<archive name without extension>/. Returns that folder.
+
+    The transfer is refused, before the archive body is read, if the name has
+    no extension or if that folder already exists, so the files of an earlier
+    transfer are never overwritten. The temporary archive is deleted whether
+    extraction succeeded or not, and after a failure the folder is removed
+    again, so a failed transfer leaves nothing behind.
     """
-    zip_path = receive_archive(conn, save_dir, on_progress, max_size)
+    filename, file_size = read_header(conn, max_size)
+    stem, extension = os.path.splitext(filename)
+    if not extension:
+        raise TransferError("Archive name has no file extension")
+
+    os.makedirs(save_dir, exist_ok=True)
+    extract_dir = os.path.join(save_dir, stem)
     try:
-        extract_dir = os.path.splitext(zip_path)[0]
-        if extract_dir == zip_path:
-            raise TransferError("Archive name has no file extension")
-        safe_extract(zip_path, extract_dir)
-    finally:
-        os.remove(zip_path)
+        os.mkdir(extract_dir)
+    except FileExistsError:
+        raise TransferError(f"A folder named {stem!r} already exists in {save_dir!r}") from None
+
+    try:
+        zip_path = _receive_body(conn, save_dir, filename, file_size, on_progress)
+        try:
+            safe_extract(zip_path, extract_dir)
+        finally:
+            os.remove(zip_path)
+    except BaseException:
+        shutil.rmtree(extract_dir, ignore_errors=True)
+        raise
     return extract_dir

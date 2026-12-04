@@ -169,6 +169,8 @@ def test_safe_filename_accepts_plain_names(name):
     "\\\\server\\share\\evil.zip",
     "evil\x00.zip",
     "evil\n.zip",
+    "\ud800.zip",            # lone surrogate: cannot be encoded as a file name
+    "evil\udcff.zip",
     "a" * 256,
     None,
     123,
@@ -362,6 +364,20 @@ def test_malicious_file_name_over_a_real_socket(tmp_path, sandbox):
     assert isinstance(outcome.get("error"), TransferError)
     assert tree(tmp_path) == before
     assert not (tmp_path / "evil.zip").exists()
+
+
+def test_file_name_with_a_lone_surrogate_is_rejected_as_a_transfer_error(tmp_path, sandbox):
+    """JSON can carry a lone surrogate as an escape; it must not surface as a codec error."""
+    before = tree(tmp_path)
+    header = b'{"filename": "\\ud800.zip", "filesize": 3}'
+    assert json.loads(header)["filename"] == "\ud800.zip"
+
+    with peer_sending(f"{len(header):10d}".encode() + header + b"abc") as conn:
+        with pytest.raises(TransferError, match="not valid Unicode"):
+            receive_and_extract(conn, str(sandbox))
+
+    assert tree(tmp_path) == before
+    assert not sandbox.exists()
 
 
 @pytest.mark.parametrize("filesize", [
@@ -579,4 +595,49 @@ def test_receive_and_extract_requires_a_file_extension(tmp_path):
     with peer_sending(legacy_header("noextension", len(body)) + body) as conn:
         with pytest.raises(TransferError, match="no file extension"):
             receive_and_extract(conn, str(save_dir))
+    assert not save_dir.exists()
+
+
+@pytest.mark.parametrize("second_name", ["transfer_1.zip", "transfer_1.bin"],
+                         ids=["same-name", "same-folder"])
+def test_second_transfer_into_an_existing_folder_is_refused(tmp_path, second_name):
+    """Files extracted by an earlier transfer are not overwritten by a later one."""
+    first = make_zip(tmp_path / "first.zip", {"report.pdf.enc": b"ORIGINAL"}).read_bytes()
+    second = make_zip(tmp_path / "second.zip", {"report.pdf.enc": b"REPLACED",
+                                                "extra.txt": b"new"}).read_bytes()
+    save_dir = tmp_path / "Received Files"
+
+    with peer_sending(legacy_header("transfer_1.zip", len(first)) + first) as conn:
+        extract_dir = receive_and_extract(conn, str(save_dir))
+    assert extract_dir == str(save_dir / "transfer_1")
+
+    conn = DribbleConn(legacy_header(second_name, len(second)) + second, step=64)
+    with pytest.raises(TransferError, match="already exists"):
+        receive_and_extract(conn, str(save_dir))
+
+    # refused after the header: no byte of the archive body was read
+    assert conn.data[conn.pos:] == second
+    assert tree(save_dir) == ["transfer_1", os.path.join("transfer_1", "report.pdf.enc")]
+    assert (save_dir / "transfer_1" / "report.pdf.enc").read_bytes() == b"ORIGINAL"
+
+
+def test_failed_extraction_leaves_no_folder_behind(tmp_path):
+    """An archive that breaks during extraction is discarded as a whole."""
+    source = tmp_path / "src.zip"
+    with zipfile.ZipFile(source, 'w', zipfile.ZIP_STORED) as zipf:
+        zipf.writestr("good.txt", b"extracted first")
+        zipf.writestr("damaged.bin", b"PAYLOAD-" * 64)
+    body = bytearray(source.read_bytes())
+    body[body.index(b"PAYLOAD-")] ^= 0xFF           # the member no longer matches its CRC-32
+    save_dir = tmp_path / "Received Files"
+
+    with peer_sending(legacy_header("transfer_1.zip", len(body)) + bytes(body)) as conn:
+        with pytest.raises(TransferError, match="not a valid ZIP"):
+            receive_and_extract(conn, str(save_dir))
     assert tree(save_dir) == []
+
+    # the name is free again for an intact archive
+    intact = source.read_bytes()
+    with peer_sending(legacy_header("transfer_1.zip", len(intact)) + intact) as conn:
+        receive_and_extract(conn, str(save_dir))
+    assert (save_dir / "transfer_1" / "damaged.bin").read_bytes() == b"PAYLOAD-" * 64
