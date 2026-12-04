@@ -625,7 +625,9 @@ def decapsulate(secret_key_path: str, ct_path: str, params: KyberParams = KyberP
 
     ct_prime = KyberCiphertext(u_prime, v_prime)
 
-    ct_bytes = ct.to_bytes()
+    # Compare and hash the ciphertext bytes exactly as received. Re-serialising
+    # the parsed ciphertext here would accept other encodings of the same
+    # polynomials (a coefficient increased by q, extra trailing bytes).
     if ct_bytes == ct_prime.to_bytes():
         shared_secret_K = hashlib.sha3_256(bytes(decoded_m_prime) + hashlib.sha3_256(ct_bytes).digest()).digest()
     else:

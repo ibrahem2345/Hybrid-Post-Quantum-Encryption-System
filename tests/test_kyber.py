@@ -462,15 +462,13 @@ def test_decapsulation_with_another_secret_key_gives_a_different_secret(tmp_path
     assert len(other) == 32 and other != secret
 
 
-# ---------------------------------------------------------------- recorded defect
+# ---------------------------------------------------------------- ciphertext encoding
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="decapsulate() re-serialises the parsed ciphertext before comparing "
-                          "and hashing it, so a byte string that parses to the same polynomials "
-                          "(a coefficient increased by q, or extra trailing bytes) is accepted "
-                          "and yields the original shared secret")
 @pytest.mark.parametrize("variant", ["coefficient_plus_q", "trailing_bytes"])
 def test_non_canonical_ciphertext_encodings_are_rejected(tmp_path, variant):
+    """A byte string that parses to the same polynomials as a valid ciphertext
+    (a coefficient increased by q, or extra trailing bytes) must not yield the
+    original shared secret."""
     params = get_params("kyber1024")
     keys = make_keys(tmp_path, params)
     ciphertext, secret = kyber.encapsulate(keys.public_path, params)
