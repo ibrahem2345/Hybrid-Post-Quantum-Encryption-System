@@ -1,14 +1,11 @@
 """Tests for the from-scratch AES-CBC file cipher.
 
 Algorithms/AES_file.py encrypts a file to Base64 text and
-Algorithms/AESdec_file.py restores it.  The two modules are self-consistent,
-and these tests pin down their file handling.  Two defects are recorded as
-strict expected failures (see the tests marked ``xfail``):
-
-* the block cipher applies the round keys transposed, so its output is not
-  AES-128 and cannot be read by a standard AES implementation;
-* the Base64 decoder mishandles input without ``=`` padding, so one third of
-  all file sizes cannot be decrypted.
+Algorithms/AESdec_file.py restores it.  The block cipher is checked against
+the FIPS-197 vector and the CBC output against the cryptography library.
+One defect is recorded as a strict expected failure (see the tests marked
+``xfail``): the Base64 decoder mishandles input without ``=`` padding, so one
+third of all file sizes cannot be decrypted.
 """
 import base64
 import os
@@ -203,24 +200,14 @@ def test_round_trip_when_base64_has_no_padding(work_dir, size):
     assert encrypt_then_decrypt(work_dir, "data.bin", data) == data
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="AES_file.add_round_key reads the round key as k[4*r + c] although "
-                          "the state is laid out as state[r][c] = block[r + 4*c]; the round "
-                          "keys are applied transposed, so the cipher is not AES-128")
 def test_encrypt_block_matches_fips197_appendix_c1():
     assert AES_file.aes_encrypt_block(FIPS197_PLAINTEXT, FIPS197_KEY) == FIPS197_CIPHERTEXT
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="AESdec_file.add_round_key applies the round keys transposed in the "
-                          "same way as AES_file, so it cannot decrypt real AES-128")
 def test_decrypt_block_matches_fips197_appendix_c1():
     assert AESdec_file.aes_decrypt_block(FIPS197_CIPHERTEXT, FIPS197_KEY) == FIPS197_PLAINTEXT
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="consequence of the transposed round keys: encrypted files are not "
-                          "standard AES-128-CBC and other tools cannot decrypt them")
 def test_cbc_encryption_matches_cryptography_library():
     key, iv, data = KEY.encode("ascii"), IV.encode("ascii"), b"interoperability check"
     padder = padding.PKCS7(128).padder()

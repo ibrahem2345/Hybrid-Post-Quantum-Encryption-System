@@ -73,7 +73,7 @@ def matrix2bytes(m):
 def add_round_key(s, k):
     for r in range(4):
         for c in range(4):
-            s[r][c] ^= k[r*4 + c]
+            s[r][c] ^= k[c*4 + r]
 
 def inv_sub_bytes(s):
     for r in range(4):
