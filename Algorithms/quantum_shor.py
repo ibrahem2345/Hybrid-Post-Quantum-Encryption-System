@@ -1,4 +1,5 @@
 import math
+import os
 import random
 from fractions import Fraction
 from qiskit import QuantumCircuit, transpile
@@ -33,7 +34,7 @@ def quantum_shor(n=None, max_attempts=20, use_ibm_hardware=False, ibm_token=None
             raise ValueError("IBM Quantum API token required")
         try:
             _ibm_service = QiskitRuntimeService(channel="ibm_quantum_platform",
-                                                token=ibm_token, instance='college')
+                                                token=ibm_token, instance=os.environ.get("IBM_QUANTUM_INSTANCE", "college"))
             _ibm_backend = _ibm_service.least_busy(operational=True, simulator=False)
             print(f"Connected to IBM Quantum backend: {_ibm_backend.name}")
         except Exception:
