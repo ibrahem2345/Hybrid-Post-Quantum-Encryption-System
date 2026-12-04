@@ -87,11 +87,6 @@ def test_inverse_qft_only_touches_the_listed_qubits():
 
 
 @pytest.mark.slow
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="inverse_qft treats qubits[0] as the most significant bit, while "
-                          "find_period_quantum pairs counting qubit i with the exponent 2^i and "
-                          "reads the measurement with qubit 0 as the least significant bit, so "
-                          "the transform is applied with the bit order reversed")
 def test_counting_register_recovers_an_exact_eigenphase(monkeypatch):
     """Phase estimation of an exact phase k / 2^m must measure k in every shot.
 

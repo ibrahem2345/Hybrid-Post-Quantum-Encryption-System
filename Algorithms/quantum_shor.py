@@ -90,7 +90,9 @@ def find_period_quantum(a, n, use_ibm_hardware=False):
         exponent = 2**i
         controlled_modular_exp(qc, i, list(range(counting_qubits, counting_qubits + work_qubits)), a, exponent, n)
 
-    inverse_qft(qc, list(range(counting_qubits)))
+    # Counting qubit i controls a^(2^i), so qubit 0 is the least significant bit
+    # of the phase. inverse_qft() expects the most significant qubit first.
+    inverse_qft(qc, list(reversed(range(counting_qubits))))
     qc.measure(range(counting_qubits), range(counting_qubits))
 
     shots = 4096 if use_ibm_hardware else 8192
