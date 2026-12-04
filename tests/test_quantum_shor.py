@@ -16,13 +16,8 @@ contacts IBM Quantum.
 import math
 from types import SimpleNamespace
 
-import pytest
-
-pytest.importorskip("qiskit")
-pytest.importorskip("qiskit_aer")
-pytest.importorskip("qiskit_ibm_runtime")
-
 import numpy as np
+import pytest
 from qiskit import QuantumCircuit
 from qiskit.quantum_info import Operator, Statevector
 
