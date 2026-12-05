@@ -1,3 +1,4 @@
 -r requirements.txt
 pytest>=8
 matplotlib>=3.8   # charts of benchmarks/bench_kem.py
+kyber-py>=1.2      # second reference implementation for benchmarks/verify_conformance.py
