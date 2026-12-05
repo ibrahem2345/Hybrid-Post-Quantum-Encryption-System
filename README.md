@@ -5,36 +5,45 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 A Python desktop application (Tkinter) for studying how classical and post-quantum cryptography fit
-together in a file-protection tool. It encrypts files with two hybrid schemes, RSA + AES (with an
-RSA signature of the file) and a Kyber-style KEM + AES (no signature), sends them over TCP, and
-shows why the move to post-quantum algorithms matters by factoring small RSA moduli with a
+together in a file-protection tool. It encrypts files for a receiver with RSA, with **ML-KEM
+(FIPS 203), implemented from scratch and validated against NIST's test vectors**, or with a
+**hybrid X25519 + ML-KEM-768 KEM**, always followed by AES-256-GCM; it sends the files over TCP;
+and it shows why the move to post-quantum algorithms matters by factoring small RSA moduli with a
 demonstration of Shor's algorithm: classically, on a quantum-circuit simulator and, optionally, on
 IBM Quantum hardware.
 
-"Hybrid" means *hybrid encryption* here: an asymmetric mechanism (an RSA key wrap or a KEM) protects
-the key of a symmetric cipher, which encrypts the data. The two pipelines are alternatives; they
-are not combined into a classical plus post-quantum key exchange in which both would have to be
-broken.
+The project began as a bachelor's graduation project (tag [`v1.0`](#project-history)) and was
+developed further after graduation; the [project history](#project-history) separates the two.
+A six-page [technical report](docs/technical-report.pdf) describes the current design, its
+validation and its measurements.
 
-**This is an educational project and must not be used to protect real data.** Several primitives
-were written from scratch in order to learn how they work. Where the code claims to follow a
-standard it is tested against published vectors, and where it does not follow one, the difference
-is listed under [Security notes and known limitations](#security-notes-and-known-limitations).
+**This is an educational project and must not be used to protect real data.** The from-scratch
+code is tested against published vectors but is neither audited nor constant time; see
+[Security notes and known limitations](#security-notes-and-known-limitations).
 
 ## At a glance
 
-- **Written from scratch:** AES-128-CBC (key schedule, rounds, PKCS#7, Base64), SHA-256, a
-  Kyber-style lattice KEM (kyber512, kyber768 and kyber1024 parameters), textbook RSA signing and
-  key wrapping, a toy RSA with 4 to 16-bit keys, and both parts of the Shor demonstration.
-- **Two file pipelines:** sign-then-encrypt with RSA-2048 and AES-128-CBC, and key encapsulation
-  with the Kyber-style KEM followed by AES-256-CBC.
+- **ML-KEM from scratch.** ML-KEM-512, -768 and -1024 written in plain Python following FIPS 203:
+  negacyclic NTT, rejection sampling, the standard's encodings and compression, the
+  Fujisaki-Okamoto transform with implicit rejection, and the input checks of section 7. It
+  reproduces NIST's ACVP vectors for key generation, encapsulation, decapsulation and both key
+  checks, and interoperates with OpenSSL's ML-KEM in both directions.
+- **Hybrid KEM.** X25519 (RFC 7748, also from scratch) combined with ML-KEM-768 following
+  X-Wing, the IETF draft for a general-purpose hybrid KEM built from the same pair as the TLS 1.3
+  group X25519MLKEM768. It reproduces the draft's test vectors. A file stays confidential as long
+  as either component is unbroken.
+- **Authenticated file encryption.** One container format for all public-key modes: AES-256-GCM
+  with the header as associated data, HKDF-SHA256 key derivation for the KEMs, RSA-OAEP key wrap
+  and an RSA-PSS signature for the RSA mode. Every modified byte is detected.
+- **Measured.** A benchmark compares RSA, X25519, ML-KEM and the hybrid KEM in time and bytes,
+  both in OpenSSL and in this project's Python, with [charts](#benchmarks).
 - **Shor demonstration:** toy RSA keys are factored by classical period finding (up to 16 bits), or
   with a simplified Qiskit circuit (Aer simulator up to 8 bits, or IBM Quantum hardware) whose
   measurements are post-processed and verified classically.
-- **File transfer** over TCP between two instances, with a receiver that validates what it is sent.
-- **Tested:** 588 pytest tests, all passing, which a CI workflow runs on Python 3.11, 3.12 and
-  3.13. They include the FIPS 197 and SP 800-38A vectors for AES and NIST's example digests for
-  SHA-256. Writing them exposed four defects in the original code, which have been fixed.
+- **Also from scratch:** AES-128-CBC (key schedule, rounds, PKCS#7, Base64) and SHA-256, both
+  checked against FIPS vectors.
+- **Tested:** 918 pytest tests, all passing, which a CI workflow runs on Python 3.11, 3.12 and
+  3.13.
 
 ## Academic context
 
@@ -52,88 +61,93 @@ is listed under [Security notes and known limitations](#security-notes-and-known
 
 - **[v1.0](https://github.com/ibrahem2345/Hybrid-Post-Quantum-Encryption-System/releases/tag/v1.0), the graduation submission.**
   The project as it was submitted and graded is kept as this GitHub release and as the tag `v1.0`;
-  `git checkout v1.0` shows that code unchanged.
-- **After graduation (December 2026).** The authors continued the work: repository cleanup, the
-  test suite and the CI workflow, the benchmark and this documentation; IBM Quantum credentials
-  read from the environment instead of the source code; a hardened file-transfer receiver; keys of
-  4 to 16 bits in the Shor window (v1.0 stopped at 12); and fixes for four defects that the new
-  tests exposed in the algorithm code:
-  1. The file-mode cipher added its round keys in transposed order, so its output was not AES-128.
-  2. The file-mode Base64 decoder failed without `=` padding, which hit one third of all file sizes.
-  3. Kyber decapsulation accepted re-encoded variants of a ciphertext as the original.
-  4. The inverse QFT of the Shor circuit was applied in reversed bit order.
+  `git checkout v1.0` shows that code unchanged. It used a Kyber-style KEM of its own design (not
+  compatible with the standard), textbook RSA and AES-CBC without authentication, in two
+  alternative pipelines.
+- **Post-graduation improvements, part 1 (December 2026).** Repository cleanup, the test suite and
+  the CI workflow, a benchmark and this documentation; IBM Quantum credentials read from the
+  environment; a hardened file-transfer receiver; keys of 4 to 16 bits in the Shor window; and
+  fixes for four defects that the new tests exposed (file-mode AES round keys, file-mode Base64
+  decoding, Kyber decapsulation, inverse-QFT bit order).
+- **Post-graduation improvements, part 2: cryptographic upgrade (December 2026).** The
+  limitations that part 1 had documented were then removed:
+  1. The Kyber-style KEM was replaced by **ML-KEM (FIPS 203), written from scratch** and verified
+     against NIST's test vectors.
+  2. A **hybrid X25519 + ML-KEM-768 KEM** (X-Wing) was added as a new, recommended mode.
+  3. Textbook RSA was replaced by **RSA-OAEP and RSA-PSS**, and AES-CBC by **AES-256-GCM** in all
+     public-key modes, with one authenticated container file instead of three loose files.
+  4. A **benchmark with charts** and a **technical report** were added.
 
-The code in `Algorithms/` therefore differs from the submitted version in four of its fourteen
-modules: by these fixes, one removed function that was never called, the IBM Quantum instance
-name read from an environment variable, and corrected comments in `Kyber_module.py`. Because of
-the first fix, files encrypted in the mode `AES CBC FILE` by v1.0 cannot be decrypted by the
-current version. Every change is described in
+Files and Kyber keys produced by v1.0 in the public-key modes cannot be read by the current
+version (RSA PEM keys still work); the [errata](docs/errata.md#compatibility-with-v10) explain how to
+convert them. Every change since v1.0 is listed in
 [docs/errata.md](docs/errata.md#changes-since-the-graduation-submission-v10).
 
 ## Screenshots
 
-| Main menu | RSA + AES encryption of a file (mode `AES CBC HYBRID`) |
+| Main menu | The hybrid mode in the current version |
 | :---: | :---: |
-| ![Main menu with the buttons Encryption, Decryption, Send/Receive Encrypted Data, Shor Attack and Close](docs/images/main-menu.png) | ![Encryption window after an RSA + AES run: the log shows the output folder, the AES key, the SHA-256 digest and the signature](docs/images/hybrid-encryption-result.png) |
+| ![Main menu with the buttons Encryption, Decryption, Send/Receive Encrypted Data, Shor Attack and Close](docs/images/main-menu.png) | ![Encryption window in the mode X25519 + ML-KEM-768 + AES-GCM: file and receiver key selected, the log shows the suite, the output file and the 1120-byte hybrid ciphertext](docs/images/hybrid-kem-encryption.png) |
 | **File transfer and key generation** | **Toy RSA and the three Shor attacks** |
 | ![File-transfer window with file list, host and port, Send Files, Start Server, Generate Keys, progress bar and log](docs/images/file-transfer-window.png) | ![Shor attack window: toy RSA key generation and encryption on the left, the three attacks and their results on the right](docs/images/shor-attack-window.png) |
 
-The screenshots are figures of the project report and were taken on Windows. All seven are listed
-in [docs/README.md](docs/README.md).
+Three screenshots are figures of the project report (v1.0, Windows); the hybrid mode was captured
+on Linux. All screenshots are listed in [docs/README.md](docs/README.md).
 
 ## What is implemented
 
 | Component | Files | Implementation | Used by |
 | --- | --- | --- | --- |
+| ML-KEM (FIPS 203) | `Algorithms/ml_kem.py` | From scratch: NTT, sampling, encodings, K-PKE, FO transform, input checks; SHA-3 and SHAKE from `hashlib`. Passes NIST's ACVP vectors | ML-KEM and hybrid modes |
+| X25519 | `Algorithms/x25519.py` | From scratch: Montgomery ladder of RFC 7748. Passes the RFC vectors | Hybrid mode |
+| Hybrid KEM | `Algorithms/hybrid_kem.py` | Own code following X-Wing: X25519 + ML-KEM-768, SHA3-256 combiner. Passes the draft's vectors | Hybrid mode |
+| Container and AEAD | `Algorithms/envelope.py` | Own format; AES-256-GCM and HKDF-SHA256 from the `cryptography` library | All public-key modes |
+| RSA pipeline | `Algorithms/AES_Hybrid_enc.py`, `AES_Hybrid_dec.py` | Own pipeline; RSA-OAEP and RSA-PSS from the `cryptography` library | Mode `RSA-OAEP + AES-GCM (signed)` |
+| ML-KEM pipeline | `Algorithms/AES_Kyber_enc.py`, `AES_Kyber_dec.py` | Own pipeline over `ml_kem.py` (ML-KEM-1024) | Mode `ML-KEM-1024 + AES-GCM` |
+| Hybrid pipeline | `Algorithms/AES_XWing_enc.py`, `AES_XWing_dec.py` | Own pipeline over `hybrid_kem.py` | Mode `X25519 + ML-KEM-768 + AES-GCM (hybrid)` |
 | AES-128-CBC for text | `Algorithms/AES.py`, `AESdec.py` | From scratch: key expansion, rounds, CBC, PKCS#7, Base64. Reproduces the FIPS 197 and SP 800-38A vectors | Mode `AES CBC` |
-| AES-128-CBC for files | `Algorithms/AES_file.py`, `AESdec_file.py` | From scratch, a second implementation of the same cipher that works on files. Reproduces the FIPS 197 example and matches the `cryptography` library | Mode `AES CBC FILE` |
-| RSA + AES pipeline | `Algorithms/AES_Hybrid_enc.py`, `AES_Hybrid_dec.py` | Own pipeline logic; AES-128-CBC, PKCS#7, SHA-256 and PEM parsing from the `cryptography` library | Mode `AES CBC HYBRID` |
-| Textbook RSA | `Algorithms/rsa_function.py` | From scratch: sign, verify, wrap and unwrap as bare modular exponentiation, no padding | RSA + AES pipeline |
-| Kyber-style KEM | `Algorithms/Kyber_module.py` | From scratch on numpy arrays, with SHA-3 and SHAKE from `hashlib`. Not compatible with ML-KEM | Kyber + AES pipeline, key generation |
-| Kyber + AES pipeline | `Algorithms/AES_Kyber_enc.py`, `AES_Kyber_dec.py` | Own pipeline logic; AES-256-CBC and PKCS#7 from the `cryptography` library | Mode `AES CBC KYBER` |
-| SHA-256 | `Algorithms/sha256.py` | From scratch; equal to `hashlib` in the tests | Standalone study module, not imported by the application |
-| Toy RSA | `Algorithms/rsa_module.py` | From scratch, moduli of 4 to 16 bits, one integer per character | Shor window |
-| Classical factoring | `Algorithms/classical_shor.py` | From scratch: the classical reduction of Shor's algorithm with brute-force period finding | Shor window |
-| Quantum circuit | `Algorithms/quantum_shor.py` | Own circuit built with Qiskit; runs on `qiskit-aer` or on IBM Quantum through `qiskit-ibm-runtime` | Shor window |
-| Key generation | `Windows/send_recive.py` | RSA-2048 key pair from the `cryptography` library; Kyber-style key pair (kyber1024 parameters) from `Kyber_module.py` | Button "Generate Keys" |
-| File transfer | `Windows/send_recive.py`, `transfer_utils.py` | Own length-prefixed protocol on Python sockets, files packed as one ZIP archive | File-transfer window |
+| AES-128-CBC for files | `Algorithms/AES_file.py`, `AESdec_file.py` | From scratch, a second implementation that works on files | Mode `AES CBC FILE` |
+| SHA-256 | `Algorithms/sha256.py` | From scratch; equal to `hashlib` in the tests | Standalone study module |
+| Textbook RSA | `Algorithms/rsa_function.py` | From scratch, no padding; the v1.0 RSA pipeline | Tests only, to show why padding is needed |
+| Toy RSA | `Algorithms/rsa_module.py` | From scratch, moduli of 4 to 16 bits | Shor window |
+| Classical factoring | `Algorithms/classical_shor.py` | From scratch: the classical reduction of Shor's algorithm | Shor window |
+| Quantum circuit | `Algorithms/quantum_shor.py` | Own circuit built with Qiskit; runs on `qiskit-aer` or IBM Quantum | Shor window |
+| Key generation | `Windows/key_files.py` | RSA-2048 from the `cryptography` library; ML-KEM-1024 and hybrid keys from the modules above | Button "Generate Keys" |
+| File transfer | `Windows/send_recive.py`, `transfer_utils.py` | Own length-prefixed protocol on Python sockets | File-transfer window |
 | User interface | `main.py`, `Windows/` | Tkinter, one window per task | |
 
-## How the two pipelines work
+## How the file encryption works
 
 ```mermaid
 flowchart LR
-    subgraph rsa["AES CBC HYBRID - RSA + AES-128-CBC, sign then encrypt"]
-        r_file["Input file"] --> r_hash["SHA-256 digest"]
-        r_hash --> r_sign["RSA signature<br/>sender private key"]
-        r_sign --> r_pack["Signature length,<br/>signature, file"]
-        r_file --> r_pack
-        r_pack --> r_aes["AES-128-CBC<br/>PKCS7 padding"]
-        r_key["16-byte AES key"] --> r_aes
-        r_key --> r_wrap["RSA key wrap<br/>receiver public key"]
-        r_aes --> r_enc["name.enc"]
-        r_wrap --> r_kenc["name.key.enc"]
-    end
-    subgraph kyber["AES CBC KYBER - Kyber-style KEM + AES-256-CBC"]
-        k_pk["Receiver public key"] --> k_encap["Encapsulate<br/>kyber1024 parameters"]
-        k_encap --> k_ss["32-byte shared secret"]
-        k_encap --> k_ct["name.ct"]
-        k_file["Input file"] --> k_aes["AES-256-CBC<br/>PKCS7 padding"]
-        k_ss --> k_aes
-        k_aes --> k_enc["name.enc"]
+    subgraph kem["Hybrid mode (recommended): X25519 + ML-KEM-768"]
+        pk["Receiver public key<br/>ML-KEM-768 ek + X25519 pk"] --> encaps["Encapsulate<br/>ML-KEM-768 and X25519"]
+        encaps --> comb["SHA3-256 combiner<br/>(X-Wing)"]
+        comb --> hkdf["HKDF-SHA256<br/>suite label"]
+        encaps --> ct["Hybrid ciphertext<br/>1120 bytes"]
+        hkdf --> gcm["AES-256-GCM<br/>random 96-bit nonce"]
+        file["Input file"] --> gcm
+        ct --> hdr["Header = associated data"]
+        hdr --> gcm
+        gcm --> out["name.enc<br/>one container"]
     end
 ```
 
-- **RSA + AES.** The sender signs the SHA-256 digest of the file with their RSA private key,
-  encrypts signature and file together under an AES key, and wraps that key with the receiver's RSA
-  public key. The receiver unwraps the key, decrypts, and verifies the signature with the sender's
-  public key; if verification fails, an error is raised and no file is written.
-- **Kyber + AES.** The sender encapsulates to the receiver's public key. The resulting 32-byte
-  shared secret is used directly as the AES-256 key, and the KEM ciphertext travels with the file.
-  The receiver decapsulates and decrypts. There is no signature in this pipeline.
+- **Hybrid KEM (X25519 + ML-KEM-768).** The sender runs both key encapsulations, combines the two
+  shared secrets with SHA3-256 (binding in the X25519 ciphertext and public key, as X-Wing
+  specifies) and derives the file key with HKDF. To read the file an attacker must break both
+  X25519 and ML-KEM-768.
+- **ML-KEM-1024.** The same, with post-quantum ML-KEM alone at its highest security category.
+- **RSA (signed).** The sender signs the file with RSA-PSS, over a message that also contains the
+  fingerprint of the receiver's key (so the receiver cannot forward the signed file to someone
+  else under the sender's name), encrypts signature and file with AES-256-GCM, and wraps the key
+  with RSA-OAEP. It is the only mode that authenticates the sender, and the only one that a
+  quantum computer would break.
 
-Both pipelines also store the IV (`name.iv`), and every output file is Base64 text. Step-by-step
-descriptions and sequence diagrams are in [docs/architecture.md](docs/architecture.md).
+All three write one container: magic, version, suite, the wrapped key or KEM ciphertext, the
+nonce, then the GCM ciphertext and tag. The whole header is authenticated, so a modified file,
+including a modified KEM ciphertext, is rejected and nothing is written. The format and every
+step are in [docs/architecture.md](docs/architecture.md#6-modes-inputs-and-output-files).
 
 ## Why post-quantum
 
@@ -146,7 +160,10 @@ computer, which would break RSA. In August 2024 NIST published its first post-qu
 sets out a timeline in which quantum-vulnerable public-key algorithms such as RSA are deprecated
 after 2030 and disallowed after 2035. This project studies both sides of that transition at the
 scale of a student project: an RSA-based design of the kind that is to be replaced, a lattice KEM
-of the kind that replaces it, and the attack that motivates the change.
+of the kind that replaces it, and the attack that motivates the change. The transition in practice
+is hybrid: TLS 1.3 clients and servers such as current browsers and Cloudflare negotiate the group
+X25519MLKEM768, which pairs X25519 with ML-KEM-768 so that a flaw in either one alone does not
+expose the traffic. The hybrid mode of this project uses the same pair.
 
 ## Getting started
 
@@ -176,51 +193,51 @@ python main.py
 The application creates its folders `Keys/`, `Encrypted Files/`, `Decrypted Files/` and
 `Received Files/` in the directory it is started from. All four are listed in `.gitignore`.
 
-**Walkthrough: RSA + AES between a sender and a receiver**
+**Walkthrough: the hybrid mode between a sender and a receiver**
 
 The main menu keeps one window open at a time: close the current window before choosing another
 entry, otherwise the menu button only brings the open window to the front.
 
-1. Both parties open *Send/Receive Encrypted Data*, click *Generate Keys* and answer *Yes* (RSA).
-   This writes `Keys/Rsa/private_key.pem` and `Keys/Rsa/public_key.pem`. They exchange the public
-   key files. The receiver then clicks *Start Server* and keeps this window open until the files
-   have arrived; a transfer that arrives after it was closed is lost without a message.
-2. The sender opens *Encryption*, selects `AES CBC HYBRID`, chooses the file, the receiver's
-   `public_key.pem` and their own `private_key.pem`, clicks *Generate* for the key and for the IV,
-   then *Encrypt*. For `report.pdf` the result is the folder `Encrypted Files/report/` with
-   `report.pdf.enc`, `report.pdf.key.enc` and `report.pdf.iv`.
-3. The sender opens *Send/Receive Encrypted Data* again, adds the three files, enters the
-   receiver's host and port (default 5001) and clicks *Send Files*. The files arrive in
+1. The receiver opens *Send/Receive Encrypted Data*, clicks *Generate Keys* and chooses
+   *X25519 + ML-KEM-768*. This writes `Keys/Hybrid/hybrid_private.key` (keep it secret) and
+   `Keys/Hybrid/hybrid_public.key`, which the receiver gives to the sender. The receiver then
+   clicks *Start Server* and keeps this window open until the file has arrived; a transfer that
+   arrives after it was closed is lost without a message.
+2. The sender opens *Encryption*, selects `X25519 + ML-KEM-768 + AES-GCM (hybrid)`, chooses the
+   file and the receiver's `hybrid_public.key`, and clicks *Encrypt*. For `report.pdf` the result
+   is the single file `Encrypted Files/report_Hybrid/report.pdf.enc`.
+3. The sender opens *Send/Receive Encrypted Data* again, adds the `.enc` file, enters the
+   receiver's host and port (default 5001) and clicks *Send Files*. The file arrives in
    `Received Files/transfer_<date>_<time>/`.
-4. The receiver opens *Decryption*, selects `AES CBC HYBRID`, chooses the received `.enc` file,
-   their own `private_key.pem` and the sender's `public_key.pem`, and clicks *Decrypt*. The
-   plaintext is written to `Decrypted Files/report.pdf` after the signature has been verified.
+4. The receiver opens *Decryption*, selects the same mode, chooses the received `.enc` file and
+   their `hybrid_private.key`, and clicks *Decrypt*. The plaintext is written to
+   `Decrypted Files/report.pdf` only if the file is authentic.
 
-**Walkthrough: Kyber + AES.** Only the receiver needs a key pair: *Generate Keys*, answer *No*
-(Kyber), which writes `Keys/Kyber/kyber_private.key` and `Keys/Kyber/kyber_public.key`. The sender
-selects `AES CBC KYBER`, chooses the file and the receiver's `kyber_public.key`, generates an IV
-and clicks *Encrypt*; the result is `Encrypted Files/report_Kyber/` with `report.pdf.enc`,
-`report.pdf.ct` and `report.pdf.iv`. After the transfer the receiver selects `AES CBC KYBER` in the
-*Decryption* window, chooses the `.enc` file and their `kyber_private.key`, and gets
-`Decrypted Files/report.pdf`.
+**The other public-key modes** work the same way. `ML-KEM-1024 + AES-GCM` uses the keys
+`Keys/ML-KEM/ml_kem_1024_*.key`. `RSA-OAEP + AES-GCM (signed)` needs an RSA key pair on *both*
+sides (`Keys/Rsa/private_key.pem` and `public_key.pem`): the sender chooses the receiver's public
+key and their own private key, the receiver their own private key and the sender's public key, and
+decryption succeeds only if the sender's signature is valid.
 
 To try both roles on one computer, start the application from two working directories (existing
-key files are never overwritten), or use one instance and one key pair for both roles, as in the
-screenshots; *Start Server* and *Send Files* then run in the same file-transfer window.
+key files are never overwritten), or use one instance and one key pair for both roles; *Start
+Server* and *Send Files* then run in the same file-transfer window.
 
 **Without the GUI.** The algorithm modules can be called directly, for example:
 
 ```python
-from Algorithms.AES import aes_encrypt
-from Algorithms.AESdec import aes_decrypt
+from Algorithms import hybrid_kem, ml_kem
 from Algorithms.classical_shor import classical_shor
-from Algorithms.quantum_shor import quantum_shor
 
-key, iv = "0123456789abcdef", "fedcba9876543210"      # 16 characters each
-ciphertext = aes_encrypt("attack at dawn", key, iv)   # Base64 of AES-128-CBC
-print(ciphertext, "->", aes_decrypt(ciphertext, key, iv))
+ek, dk = ml_kem.keygen(ml_kem.ML_KEM_768)              # FIPS 203 key pair (1184, 2400 bytes)
+shared, ciphertext = ml_kem.encaps(ek, ml_kem.ML_KEM_768)
+assert ml_kem.decaps(dk, ciphertext, ml_kem.ML_KEM_768) == shared
+
+seed, public = hybrid_kem.keygen()                    # X25519 + ML-KEM-768 (X-Wing)
+shared, ciphertext = hybrid_kem.encaps(public)        # 1120-byte ciphertext
+assert hybrid_kem.decaps(seed, ciphertext) == shared
+
 print(classical_shor(3233))   # 3233 = 53 x 61, classical period finding with random bases
-print(quantum_shor(15))       # 15 = 3 x 5, Qiskit circuit on the local Aer simulator
 ```
 
 ## The Shor demonstration
@@ -268,116 +285,101 @@ and then recovers the two prime factors of the modulus in one of three ways.
 
 ```bash
 pip install -r requirements-dev.txt
-pytest                  # whole suite, about 10 seconds
+pytest                  # whole suite, about 15 seconds
 pytest -m "not slow"    # skips the 12 tests that simulate quantum circuits
 ```
 
-The suite has 588 tests at the time of writing. All of them pass, there are no expected failures,
-and nothing is skipped on Linux (one test is skipped where symbolic links cannot be created). It
-needs neither a display nor Tkinter, so it does not open the windows, and no test contacts IBM
-Quantum. The [CI workflow](.github/workflows/tests.yml) runs it on Python 3.11, 3.12 and 3.13.
+The suite has 918 tests. All of them pass, and nothing is skipped on Linux with current
+dependencies. It needs neither a display nor Tkinter, and no test contacts IBM Quantum. The
+[CI workflow](.github/workflows/tests.yml) runs it on Python 3.11, 3.12 and 3.13.
 
-Reference points are the FIPS 197 and SP 800-38A vectors, NIST's example digests for SHA-256, the
-`cryptography` library and `hashlib`; the file transfer is tested with hostile headers, path
-traversal, truncated streams and crafted ZIP archives. Tests named `test_known_limitation_*`,
-`test_known_deviation_*` and `test_known_simplification_*` pin down the weaknesses listed below.
-[tests/README.md](tests/README.md) describes each of the 12 test modules.
+Reference points:
+
+- **ML-KEM:** NIST's ACVP vectors for FIPS 203, all 240 test cases over the three parameter sets,
+  including modified ciphertexts and invalid keys; OpenSSL's ML-KEM as an independent oracle in
+  both directions; the NTT against schoolbook multiplication modulo `X^256 + 1`.
+- **X25519 and the hybrid KEM:** the vectors of RFC 7748 and of the X-Wing draft.
+- **File pipelines:** containers opened with independent code, and a modification of every field
+  rejected.
+- **AES and SHA-256:** FIPS 197, SP 800-38A and NIST's example digests.
+- **File transfer:** hostile headers, path traversal, truncated streams and crafted ZIP archives.
+
+The three public-key modes and the key dialog were also driven end to end in the real windows under
+Xvfb. [tests/README.md](tests/README.md) describes each of the 16 test modules.
 
 ## Benchmarks
 
-`python benchmarks/bench_kem.py` times the building blocks and prints a Markdown report
-([what it measures](benchmarks/README.md)); the full output of one run is in
-[benchmarks/RESULTS.md](benchmarks/RESULTS.md). Medians from that run (CPython 3.13, 4 virtual CPUs
-at 2.3 GHz; 30 runs per scheme, 5 per AES implementation):
+`python benchmarks/bench_kem.py` measures key establishment for RSA, X25519, ML-KEM and the hybrid
+KEM, in OpenSSL's compiled code (through the `cryptography` library) and in this project's Python
+([what it measures](benchmarks/README.md), [full results](benchmarks/RESULTS.md)). One run on
+CPython 3.13, OpenSSL 4.0, 4 virtual CPUs:
 
-| Scheme | Key generation | Encapsulate / wrap | Decapsulate / unwrap | Public key | Ciphertext / wrapped key |
+![Time per operation for each scheme on a log scale. In OpenSSL, ML-KEM-768 takes about 0.1 ms for key generation and 0.02 to 0.04 ms to encapsulate and decapsulate, while RSA-2048 needs 37 ms to generate a key and 0.4 ms to unwrap. This project's Python ML-KEM takes 3 to 10 ms per operation.](docs/images/bench-time.png)
+
+![Public key and ciphertext size in bytes: RSA-2048 294 and 256, RSA-3072 422 and 384, X25519 32 and 32, ML-KEM-512 800 and 768, ML-KEM-768 1184 and 1088, ML-KEM-1024 1568 and 1568, hybrid X25519 + ML-KEM-768 1216 and 1120.](docs/images/bench-sizes.png)
+
+| Scheme (OpenSSL) | Key generation | Encapsulate / wrap | Decapsulate / unwrap | Public key | Ciphertext |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| RSA-2048: library key generation, textbook wrap and unwrap | 33.5 ms | 0.098 ms | 19.5 ms | 294 bytes (DER) | 256 bytes |
-| Kyber-style KEM, kyber512 parameters | 7.45 ms | 10.6 ms | 14.0 ms | 800 bytes | 1152 bytes |
-| Kyber-style KEM, kyber768 parameters | 15.2 ms | 20.0 ms | 24.7 ms | 1184 bytes | 1536 bytes |
-| Kyber-style KEM, kyber1024 parameters (used by the application) | 26.7 ms | 33.0 ms | 39.3 ms | 1568 bytes | 1920 bytes |
+| RSA-2048 (OAEP) | 36.5 ms | 0.027 ms | 0.39 ms | 294 B | 256 B |
+| RSA-3072 (OAEP) | 137 ms | 0.054 ms | 1.0 ms | 422 B | 384 B |
+| X25519 | 0.036 ms | 0.074 ms | 0.037 ms | 32 B | 32 B |
+| ML-KEM-768 | 0.098 ms | 0.023 ms | 0.035 ms | 1184 B | 1088 B |
+| ML-KEM-1024 | 0.138 ms | 0.031 ms | 0.048 ms | 1568 B | 1568 B |
 
-| AES-128-CBC on a 32 KiB buffer | Encrypt | Decrypt | Same ciphertext as the library |
-| --- | ---: | ---: | --- |
-| This project, text mode | 0.066 MB/s | 0.036 MB/s | yes |
-| This project, file mode | 0.067 MB/s | 0.036 MB/s | yes |
-| `cryptography` library | 1394 MB/s | 3715 MB/s | reference |
+| This project (pure Python) | Key generation | Encapsulate | Decapsulate |
+| --- | ---: | ---: | ---: |
+| ML-KEM-768 | 3.9 ms | 5.0 ms | 6.0 ms |
+| ML-KEM-1024 | 5.5 ms | 9.8 ms | 8.1 ms |
+| X25519 + ML-KEM-768 (hybrid) | 5.0 ms | 7.4 ms | 12.5 ms |
 
-**How to read these numbers.** They describe this repository's educational code on one machine.
-The Kyber-style KEM and the project's AES run as interpreted Python loops written for readability,
-while the RSA row runs compiled code (OpenSSL key generation and CPython's built-in `pow`). The
-tables are therefore not a comparison of RSA, ML-KEM or AES as algorithms, and the RSA key
-generation time varies noticeably from run to run.
+**What the numbers show.** ML-KEM is not slower than RSA: in OpenSSL it generates keys about 370
+times faster than RSA-2048 and decapsulates about 10 times faster than RSA-2048 unwraps, at a
+higher security level (RSA-2048 is about 112-bit classical security and broken by a large quantum
+computer). The price of post-quantum security is **size**: an ML-KEM-768 public key plus
+ciphertext is about 2.3 KB against 550 bytes for RSA-2048 and 64 bytes for X25519. The hybrid KEM
+adds only 64 bytes and one X25519 operation to ML-KEM-768. This project's readable Python is 30 to
+220 times slower than OpenSSL, which is still fast enough for the application: encrypting a 1 MiB
+file takes about 11 ms in the hybrid mode and 47 ms in the RSA mode, most of which is the
+`cryptography` library loading and checking the RSA private key (about 40 ms).
 
 ## Security notes and known limitations
 
 This software was written to learn and to demonstrate. It has not been audited, it is not constant
 time, and it must not be used to protect real data. Specifically:
 
-**The Kyber-style KEM is not ML-KEM (FIPS 203).**
+**Side channels.** The from-scratch ML-KEM, X25519 and AES use Python integers, table lookups and
+data-dependent branches. Timing leaks secrets; real implementations of FIPS 203 must be constant
+time. Conformance to the test vectors says nothing about side-channel resistance.
 
-- Polynomials are multiplied with a plain 256-point NTT, that is, modulo `X^256 - 1`; FIPS 203
-  works modulo `X^256 + 1`. This is more than an incompatibility: because `X^256 - 1` is divisible
-  by `X - 1` and `X + 1`, the public key yields low-noise equations for the coefficient sums of the
-  secret polynomials
-  ([errata, item 5](docs/errata.md#5-kyber-status-of-the-standard-and-deviations-from-it)).
-- The public matrix is sampled by reducing 16-bit values modulo `q = 3329`, which is slightly
-  biased; FIPS 203 uses rejection sampling.
-- Ciphertext coefficients are compressed but stored in 12 bits each: 1920 bytes at the kyber1024
-  parameters against 1568 bytes for ML-KEM-1024.
-- Seeds and the shared secret are derived with SHA3-256 and SHAKE-256 in an arrangement of the
-  module's own, and the lengths and coefficient ranges of keys and ciphertexts are not validated.
-- It therefore cannot interoperate with ML-KEM, known-answer tests against the standard are not
-  possible, and no security level is claimed for it. The tests show only that key generation,
-  encapsulation and decapsulation agree for all three parameter sets and that a modified
-  ciphertext (flipped bit, truncation, appended bytes, a coefficient stored as its value plus
-  `q`) yields a different secret (implicit rejection).
+**The KEM modes do not authenticate the sender.** Anyone who has the receiver's public key can
+produce a file that decrypts correctly (`test_known_limitation_kem_modes_do_not_authenticate_the_sender`).
+Only the RSA mode signs, and RSA signatures are not quantum-safe; a post-quantum signature
+(ML-DSA, FIPS 204) is the natural next step.
 
-**RSA is textbook RSA.** `rsa_function.py` signs and wraps with bare modular exponentiation,
-without OAEP or PSS. The key wrap is deterministic and multiplicatively homomorphic, and two
-signatures multiply into a valid signature of the product of their digests; the tests named
-`test_known_limitation_*` demonstrate each property. The toy RSA of the Shor window (4 to 16 bits,
-one character at a time) is only a factoring target.
+**The hybrid mode follows X-Wing, an Internet-Draft.** Its test vectors are reproduced, but the
+draft may still change. The ML-KEM-1024 mode uses ML-KEM alone.
 
-**Symmetric encryption is unauthenticated.**
-
-- All modes use AES-CBC without a MAC; no AEAD mode is offered. In the RSA pipeline integrity
-  rests on the signature inside the ciphertext, which is checked only after decryption.
-- The Kyber pipeline has no sender authentication and no integrity protection. A modified `.enc`
-  file decrypts without an error unless the change happens to break the padding, and a wrong
-  private key is noticed only through the padding check, which a random key passes about once in
-  256 attempts.
-- The IV is supplied by the user or by a *Generate* button; reuse is not prevented.
-
-**Keys are handled openly.** Private keys are written to `Keys/` without password protection.
-After every encryption and decryption the log panel shows the AES key (RSA pipeline) or the session
-key derived by the KEM (Kyber pipeline) in hexadecimal, as in the screenshot above. That suits a
-teaching tool that visualises each step, and nothing else.
+**Keys are handled openly.** Private keys, including the hybrid seed, are written to `Keys/` without
+password protection. The logs show digests and sizes but no longer any key.
 
 **The Shor circuit is not Shor's order-finding circuit**, and the success rate of the simulated
 attack reflects classical post-processing; see [The Shor demonstration](#the-shor-demonstration).
 
+**The stand-alone AES modes.** `AES CBC` and `AES CBC FILE` demonstrate the project's own AES-128-CBC
+and are unauthenticated, with a user-supplied IV; use the public-key modes to protect files.
+
 **The file-transfer channel is plain TCP.**
 
 - There is no peer authentication and the stream is not encrypted, so confidentiality depends
-  entirely on the files having been encrypted beforehand. The server listens on all network
-  interfaces, handles one connection at a time without a timeout, and cannot be stopped from the
-  window.
+  entirely on the files having been encrypted beforehand (they are authenticated, so tampering in
+  transit is detected on decryption). The server listens on all network interfaces, handles one
+  connection at a time without a timeout, and cannot be stopped from the window.
 - The receiver validates what it is sent (plain archive name, sizes of at most 4 GiB, no transfer
   into a folder that already exists, every archive member inside the destination folder; see
-  [docs/architecture.md](docs/architecture.md#4-file-transfer-over-tcp)), but any peer that can
-  reach the port can still deliver files within those limits.
+  [docs/architecture.md](docs/architecture.md#4-file-transfer-over-tcp)).
 
-**Implementation.**
-
-- Nothing is constant time: the from-scratch code uses table lookups, Python integers and
-  data-dependent branches, and there are no side-channel countermeasures.
-- Files are read into memory as a whole, and the from-scratch AES processes 0.04 to 0.07 MB/s.
-- The windows update their widgets from worker threads, as in v1.0. On Linux this worked with
-  CPython 3.13 and Tk 9.0 in a complete walkthrough of all four windows. With standalone CPython
-  3.11 and 3.12 builds that bundle Tcl/Tk 9.0 (as installed by `uv`), *Encrypt* and the Shor
-  attacks showed no result, and *Decrypt* and *Start Server* ended the application with a
-  segmentation fault. Tcl/Tk 8.6 was not tested.
+**Implementation.** Files are read into memory as a whole. The windows were last checked on Linux
+with CPython 3.13 and Tk 9.0; the changes made after v1.0 were not tested on Windows.
 
 ## Project structure
 
@@ -385,32 +387,34 @@ attack reflects classical post-processing; see [The Shor demonstration](#the-sho
 .
 ├── main.py                 Main menu; opens the four windows
 ├── CONFIG.py               Window size, fonts, network defaults
-├── Algorithms/             The 14 modules of the table "What is implemented"
+├── Algorithms/
+│   ├── ml_kem.py, x25519.py, hybrid_kem.py     From-scratch ML-KEM, X25519 and the hybrid KEM
+│   ├── envelope.py                             Container format, AES-256-GCM, HKDF
+│   ├── AES_Hybrid_*.py, AES_Kyber_*.py, AES_XWing_*.py   RSA, ML-KEM and hybrid file pipelines
+│   ├── AES*.py, sha256.py                      From-scratch AES-128-CBC and SHA-256
+│   ├── Kyber_module.py, rsa_function.py        v1.0 names over ML-KEM; textbook RSA for the tests
+│   └── rsa_module.py, classical_shor.py, quantum_shor.py   Shor demonstration
 ├── Windows/
-│   ├── encryption.py, encryption_forms.py      Encryption window and its four forms
-│   ├── decryption.py, decryption_forms.py      Decryption window and its four forms
-│   ├── send_recive.py                          File-transfer window and key generation
+│   ├── encryption.py, encryption_forms.py      Encryption window and its five forms
+│   ├── decryption.py, decryption_forms.py      Decryption window and its five forms
+│   ├── send_recive.py, key_files.py            File-transfer window and key generation
 │   ├── transfer_utils.py                       Transfer protocol and validation, no Tkinter
 │   └── attack_gui.py                           Shor attack window
-├── tests/                  pytest suite (12 test modules)
+├── tests/                  pytest suite (16 test modules) and the NIST / X-Wing test vectors
 ├── benchmarks/             bench_kem.py and the results of one run
-├── docs/                   Architecture, report summary, errata and changes, screenshots
+├── docs/                   Technical report, architecture, report summary, errata, images
 ├── .github/workflows/      CI: pytest on Python 3.11, 3.12 and 3.13
 └── requirements.txt, requirements-dev.txt, pytest.ini, LICENSE
 ```
 
 ## Roadmap
 
-Next steps that follow from the limitations above (the recommendations of the project report are
-listed in [docs/report-summary.md](docs/report-summary.md)):
-
-- Bring the KEM to FIPS 203 conformance (negacyclic NTT, rejection sampling, `du`/`dv`-bit
-  encoding, the standard's hashing and input checks) and verify it with known-answer tests.
-- Replace the textbook RSA signature with ML-DSA (FIPS 204), and use OAEP and PSS where RSA stays.
-- Replace CBC with an AEAD mode such as AES-GCM, and authenticate the sender in the Kyber pipeline.
+- Sender authentication with a post-quantum signature (ML-DSA, FIPS 204), ideally hybrid with
+  Ed25519, so that no mode depends on RSA.
+- Constant-time arithmetic for the from-scratch ML-KEM, or a clear split between the study code and
+  a vetted implementation (for example OpenSSL's ML-KEM) for actual use.
 - Authenticate and encrypt the transfer channel, and make it possible to stop the server.
-- Hand all widget updates to the main thread, so that the windows do not depend on the Python and
-  Tk versions.
+- Streaming encryption for large files instead of reading them into memory.
 - Implement real modular multiplication in the Shor circuit and add a noise model.
 
 ## Licence

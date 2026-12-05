@@ -1,77 +1,92 @@
+"""
+RSA pipeline, encryption side: RSA-PSS signature, RSA-OAEP key wrap, AES-256-GCM.
+
+v1.0 used textbook RSA (bare modular exponentiation) for both the signature and
+the key wrap, and unauthenticated AES-128-CBC. This version keeps the same
+sign-then-encrypt design but uses the standard padded schemes:
+
+1. The sender signs, with RSA-PSS and SHA-256, a message made of a fixed label,
+   the SHA-256 fingerprint of the receiver's public key and the file. Including
+   the receiver's key means the receiver cannot decrypt the file and re-encrypt
+   it to a third party while keeping the sender's signature valid
+   ("surreptitious forwarding", Davis 2001).
+2. Signature and file are encrypted with AES-256-GCM under a fresh random key.
+3. That key is wrapped with RSA-OAEP (SHA-256) for the receiver.
+
+The result is one container file (see Algorithms/envelope.py).
+"""
+import hashlib
 import os
-import base64
-import binascii
-from cryptography.hazmat.primitives import hashes, padding, serialization
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-from cryptography.hazmat.backends import default_backend
 
-from Algorithms.rsa_function import rsa_sign, rsa_encrypt
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
+from Algorithms import envelope
 
-def hybrid_encrypt_file(rsa_public_key_file, rsa_private_key_file, input_file, aes_key_hex, iv_hex):
-
-    with open(rsa_public_key_file, 'rb') as f:
-        public_key = serialization.load_pem_public_key(f.read(), backend=default_backend())
-    public_numbers = public_key.public_numbers()
+SIGNATURE_LABEL = b"HPQE v2 RSA-PSS signature"
+MIN_RSA_BITS = 2048
 
 
-    with open(rsa_private_key_file, 'rb') as f:
-        private_key = serialization.load_pem_private_key(f.read(), password=None, backend=default_backend())
-    private_numbers = private_key.private_numbers()
+def oaep() -> padding.OAEP:
+    return padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None)
 
 
-    aes_key = binascii.unhexlify(aes_key_hex)
-    aes_iv = binascii.unhexlify(iv_hex)
-    if len(aes_key) != 16 or len(aes_iv) != 16:
-        raise ValueError("AES key and IV must be 16 bytes (32 hex characters)")
+def pss() -> padding.PSS:
+    return padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.DIGEST_LENGTH)
 
 
-    with open(input_file, 'rb') as f:
+def public_key_fingerprint(public_key) -> bytes:
+    der = public_key.public_bytes(serialization.Encoding.DER,
+                                  serialization.PublicFormat.SubjectPublicKeyInfo)
+    return hashlib.sha256(der).digest()
+
+
+def signed_message(receiver_public_key, plaintext: bytes) -> bytes:
+    return SIGNATURE_LABEL + public_key_fingerprint(receiver_public_key) + plaintext
+
+
+def load_rsa_public_key(path):
+    with open(path, "rb") as f:
+        key = serialization.load_pem_public_key(f.read())
+    if not isinstance(key, rsa.RSAPublicKey) or key.key_size < MIN_RSA_BITS:
+        raise ValueError(f"{os.path.basename(path)} is not an RSA public key of at least {MIN_RSA_BITS} bits")
+    return key
+
+
+def load_rsa_private_key(path):
+    with open(path, "rb") as f:
+        key = serialization.load_pem_private_key(f.read(), password=None)
+    if not isinstance(key, rsa.RSAPrivateKey) or key.key_size < MIN_RSA_BITS:
+        raise ValueError(f"{os.path.basename(path)} is not an RSA private key of at least {MIN_RSA_BITS} bits")
+    return key
+
+
+def hybrid_encrypt_file(rsa_public_key_file, rsa_private_key_file, input_file):
+    """Encrypt input_file for the owner of rsa_public_key_file, signed with rsa_private_key_file."""
+    receiver_public_key = load_rsa_public_key(rsa_public_key_file)
+    sender_private_key = load_rsa_private_key(rsa_private_key_file)
+
+    with open(input_file, "rb") as f:
         plaintext = f.read()
 
+    signature = sender_private_key.sign(signed_message(receiver_public_key, plaintext), pss(), hashes.SHA256())
+    inner = len(signature).to_bytes(4, "big") + signature + plaintext
 
-    digest = hashes.Hash(hashes.SHA256(), backend=default_backend())
-    digest.update(plaintext)
-    plaintext_hash = digest.finalize()
-    signature = rsa_sign(plaintext_hash, private_numbers.d, private_numbers.public_numbers.n)
-
-
-    sig_len = len(signature).to_bytes(4, byteorder='big')
-    combined_data = sig_len + signature + plaintext
-
-
-    padder = padding.PKCS7(128).padder()
-    padded_data = padder.update(combined_data) + padder.finalize()
-
-
-    cipher = Cipher(algorithms.AES(aes_key), modes.CBC(aes_iv), backend=default_backend())
-    encryptor = cipher.encryptor()
-    ciphertext = encryptor.update(padded_data) + encryptor.finalize()
-
-
-    encrypted_key = rsa_encrypt(aes_key, public_numbers.e, public_numbers.n)
-
+    aes_key = os.urandom(envelope.KEY_SIZE)
+    wrapped_key = receiver_public_key.encrypt(aes_key, oaep())
+    container = envelope.seal(envelope.SUITE_RSA, aes_key, wrapped_key, inner)
 
     base_name = os.path.basename(input_file)
-    out_dir = "Encrypted Files"
-    os.makedirs(out_dir, exist_ok=True)
-    folder_name = os.path.splitext(base_name)[0]
-    path = os.path.join(out_dir, folder_name)
-    os.makedirs(path, exist_ok=True)
+    path = envelope.output_folder(input_file, "")
+    output_file = os.path.join(path, f"{base_name}.enc")
+    with open(output_file, "wb") as f:
+        f.write(container)
 
-
-    with open(os.path.join(path, f"{base_name}.enc"), 'wb') as f:
-        f.write(base64.b64encode(ciphertext))
-
-    with open(os.path.join(path, f"{base_name}.key.enc"), 'wb') as f:
-        f.write(base64.b64encode(encrypted_key))
-
-    with open(os.path.join(path, f"{base_name}.iv"), 'wb') as f:
-        f.write(base64.b64encode(aes_iv))
-    # Convert signature to hex for readability
-    signature_hex = binascii.hexlify(signature).decode()
-
-    return f"Encryption complete \noutput_directory: {path} \n\naes_key_hex: {aes_key_hex} \n\nsha256_hash_hex: {plaintext_hash.hex()} \n\nsignature_hex: {signature_hex}\n"
-
-
-
+    return (
+        f"Encryption complete\n"
+        f"suite: {envelope.SUITE_NAMES[envelope.SUITE_RSA]}\n"
+        f"output_file: {output_file} ({len(container)} bytes)\n\n"
+        f"sha256 of the file: {hashlib.sha256(plaintext).hexdigest()}\n\n"
+        f"RSA-PSS signature ({len(signature)} bytes): {signature.hex()}\n\n"
+        f"RSA-OAEP wrapped key: {len(wrapped_key)} bytes\n"
+    )

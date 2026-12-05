@@ -1,167 +1,148 @@
-"""End-to-end tests for the "AES CBC KYBER" file pipeline.
+"""End-to-end tests for the two KEM file pipelines.
 
-Algorithms/AES_Kyber_enc.py encapsulates a fresh 32-byte secret for the
-receiver's Kyber public key (kyber1024 parameters) and uses it as the
-AES-256-CBC key; Algorithms/AES_Kyber_dec.py decapsulates and decrypts.
-The KEM is the educational implementation tested in test_kyber.py.  The
-pipeline has no sender authentication and no integrity protection.
+- "ML-KEM-1024 + AES-GCM": Algorithms/AES_Kyber_enc.py and AES_Kyber_dec.py
+- "X25519 + ML-KEM-768 + AES-GCM (hybrid)": Algorithms/AES_XWing_enc.py and AES_XWing_dec.py
+
+Both derive an AES-256-GCM key from the KEM shared secret with HKDF-SHA256 and
+write one authenticated container (Algorithms/envelope.py). Up to v1.0 the
+Kyber pipeline used AES-256-CBC without authentication; a modified file now
+fails to decrypt.
 """
-import base64
 import os
-import random
 from types import SimpleNamespace
 
 import pytest
-from cryptography.hazmat.primitives import padding
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from Algorithms import Kyber_module as kyber
+from Algorithms import envelope, hybrid_kem, ml_kem
 from Algorithms.AES_Kyber_dec import kyber_aes_decrypt_file
 from Algorithms.AES_Kyber_enc import kyber_aes_encrypt_file
+from Algorithms.AES_XWing_dec import xwing_decrypt_file
+from Algorithms.AES_XWing_enc import xwing_encrypt_file
+from Windows.key_files import generate_key_pair
 
-IV_HEX = "0f0e0d0c0b0a09080706050403020100"
-
-
-def generate_keys(directory, label):
-    public_path = str(directory / f"{label}_public.key")
-    private_path = str(directory / f"{label}_private.key")
-    kyber.keygen(public_path, private_path, kyber.KyberParams.kyber1024())
-    return SimpleNamespace(public_path=public_path, private_path=private_path)
-
-
-@pytest.fixture(scope="module")
-def receiver(tmp_path_factory):
-    return generate_keys(tmp_path_factory.mktemp("kyber_receiver"), "kyber")
+SCHEMES = {
+    "mlkem": SimpleNamespace(encrypt=kyber_aes_encrypt_file, decrypt=kyber_aes_decrypt_file,
+                             suffix="_MLKEM", suite=envelope.SUITE_ML_KEM_1024, kem_ct=1568),
+    "hybrid": SimpleNamespace(encrypt=xwing_encrypt_file, decrypt=xwing_decrypt_file,
+                              suffix="_Hybrid", suite=envelope.SUITE_X25519_ML_KEM_768, kem_ct=1120),
+}
 
 
 @pytest.fixture(scope="module")
-def outsider(tmp_path_factory):
-    return generate_keys(tmp_path_factory.mktemp("kyber_outsider"), "kyber")
+def keys(tmp_path_factory):
+    out = {}
+    for kind in SCHEMES:
+        for who in ("receiver", "outsider"):
+            base = tmp_path_factory.mktemp(f"{kind}_{who}")
+            private_path, public_path = generate_key_pair(kind, str(base))
+            out[kind, who] = SimpleNamespace(private_path=private_path, public_path=public_path)
+    return out
 
 
-def encrypt(work_dir, receiver, name, data, iv_hex=IV_HEX):
-    """Encrypt data for the receiver; return (summary, path of the .enc file)."""
+def encrypt(work_dir, keys, kind, name, data):
+    scheme = SCHEMES[kind]
     source = work_dir / name
     source.write_bytes(data)
-    summary = kyber_aes_encrypt_file(receiver.public_path, str(source), iv_hex)
+    summary = scheme.encrypt(keys[kind, "receiver"].public_path, str(source))
     stem = os.path.splitext(name)[0]
-    return summary, work_dir / "Encrypted Files" / f"{stem}_Kyber" / f"{name}.enc"
+    return summary, work_dir / "Encrypted Files" / f"{stem}{scheme.suffix}" / f"{name}.enc"
 
 
-def modify_base64_file(path, index):
-    """Flip one bit of the binary content of a Base64-encoded file."""
-    raw = bytearray(base64.b64decode(path.read_bytes()))
-    raw[index] ^= 0x01
-    path.write_bytes(base64.b64encode(bytes(raw)))
+@pytest.mark.parametrize("kind", SCHEMES)
+@pytest.mark.parametrize("size", [0, 1, 16, 5000])
+def test_round_trip(work_dir, keys, kind, size):
+    data = os.urandom(size)
+    _, enc = encrypt(work_dir, keys, kind, "f.bin", data)
+    SCHEMES[kind].decrypt(keys[kind, "receiver"].private_path, str(enc))
+    assert (work_dir / "Decrypted Files" / "f.bin").read_bytes() == data
 
 
-def assert_plaintext_not_recovered(work_dir, private_path, enc_path, name, data):
-    """Decryption must fail, or at least not reproduce the original data.
-
-    With a wrong AES key the PKCS#7 check fails for about 255 of 256 keys;
-    for the rest, decryption "succeeds" and writes unrelated bytes.
-    """
-    try:
-        kyber_aes_decrypt_file(private_path, str(enc_path))
-    except ValueError:
-        return
-    assert (work_dir / "Decrypted Files" / name).read_bytes() != data
-
-
-# ---------------------------------------------------------------- round trips
-
-@pytest.mark.parametrize("size", [0, 1, 15, 16, 1000])
-def test_round_trip(work_dir, receiver, size):
-    data = random.Random(size).randbytes(size)
-    _, enc_path = encrypt(work_dir, receiver, "document.bin", data)
-    summary = kyber_aes_decrypt_file(receiver.private_path, str(enc_path))
-    assert (work_dir / "Decrypted Files" / "document.bin").read_bytes() == data
-    assert "Decryption complete" in summary
+@pytest.mark.parametrize("kind", SCHEMES)
+def test_container_can_be_opened_with_independent_code(work_dir, keys, kind):
+    """Decapsulate, derive the key with HKDF and decrypt with the library's AES-GCM."""
+    data = b"independent" * 7
+    _, enc = encrypt(work_dir, keys, kind, "a.txt", data)
+    raw = enc.read_bytes()
+    scheme = SCHEMES[kind]
+    assert raw[:6] == b"HPQE\x02" + bytes([scheme.suite])
+    length = int.from_bytes(raw[6:8], "big")
+    assert length == scheme.kem_ct
+    kem_ct, nonce, ct = raw[8:8 + length], raw[8 + length:20 + length], raw[20 + length:]
+    with open(keys[kind, "receiver"].private_path, "rb") as f:
+        private = f.read()
+    if kind == "mlkem":
+        ss = ml_kem.decaps(private, kem_ct, ml_kem.ML_KEM_1024)
+    else:
+        ss = hybrid_kem.decaps(private, kem_ct)
+    key = envelope.derive_key(ss, scheme.suite)
+    assert AESGCM(key).decrypt(nonce, ct, raw[:20 + length]) == data
 
 
-def test_output_files_can_be_opened_independently(work_dir, receiver):
-    data = random.Random(21).randbytes(300)
-    summary, enc_path = encrypt(work_dir, receiver, "payload.bin", data)
-    folder = work_dir / "Encrypted Files" / "payload_Kyber"
-    assert sorted(p.name for p in folder.iterdir()) == [
-        "payload.bin.ct", "payload.bin.enc", "payload.bin.iv"]
-
-    # .iv: the IV in Base64, stored in the clear.
-    iv = base64.b64decode((folder / "payload.bin.iv").read_bytes(), validate=True)
-    assert iv == bytes.fromhex(IV_HEX)
-
-    # .ct: the KEM ciphertext in Base64 (1920 bytes for this implementation).
-    kem_ciphertext = base64.b64decode((folder / "payload.bin.ct").read_bytes(), validate=True)
-    assert len(kem_ciphertext) == 1920
-
-    # .enc: AES-256-CBC with PKCS#7 padding under the decapsulated secret.
-    secret = kyber.decapsulate(receiver.private_path, str(folder / "payload.bin.ct"),
-                               kyber.KyberParams.kyber1024())
-    assert len(secret) == 32
-    ciphertext = base64.b64decode(enc_path.read_bytes(), validate=True)
-    decryptor = Cipher(algorithms.AES(secret), modes.CBC(iv)).decryptor()
-    unpadder = padding.PKCS7(128).unpadder()
-    plaintext = unpadder.update(decryptor.update(ciphertext) + decryptor.finalize()) + unpadder.finalize()
-    assert plaintext == data
-
-    # Quirk: the summary shown to the user contains the session key.
-    assert secret.hex() in summary
+try:
+    from cryptography.hazmat.primitives.asymmetric import mlkem as mlkem_lib
+except ImportError:
+    mlkem_lib = None
 
 
-def test_every_encryption_uses_a_fresh_session_key(work_dir, receiver):
-    data = b"same file, same IV, different key" * 3
-    _, enc_path = encrypt(work_dir, receiver, "document.bin", data)
-    first = (enc_path.read_bytes(), enc_path.with_name("document.bin.ct").read_bytes())
-    _, enc_path = encrypt(work_dir, receiver, "document.bin", data)
-    second = (enc_path.read_bytes(), enc_path.with_name("document.bin.ct").read_bytes())
-    assert first[0] != second[0]
-    assert first[1] != second[1]
+@pytest.mark.skipif(mlkem_lib is None, reason="cryptography without ML-KEM support")
+def test_ml_kem_file_can_be_encrypted_by_the_library(work_dir):
+    """Interoperability: a file encrypted with OpenSSL's ML-KEM-1024 is decrypted by our code."""
+    from cryptography.hazmat.primitives import serialization
+    d, z = os.urandom(32), os.urandom(32)
+    ek, dk = ml_kem.keygen(ml_kem.ML_KEM_1024, d, z)
+    lib_public = mlkem_lib.MLKEM1024PrivateKey.from_seed_bytes(d + z).public_key()
+    assert lib_public.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw) == ek
+    ss, kem_ct = lib_public.encapsulate()
+    container = envelope.seal(envelope.SUITE_ML_KEM_1024,
+                              envelope.derive_key(ss, envelope.SUITE_ML_KEM_1024), kem_ct, b"from OpenSSL")
+    (work_dir / "lib.txt.enc").write_bytes(container)
+    (work_dir / "dk.key").write_bytes(dk)
+    kyber_aes_decrypt_file(str(work_dir / "dk.key"), str(work_dir / "lib.txt.enc"))
+    assert (work_dir / "Decrypted Files" / "lib.txt").read_bytes() == b"from OpenSSL"
 
 
-# ---------------------------------------------------------------- failure cases
-
-def test_wrong_private_key_does_not_recover_the_plaintext(work_dir, receiver, outsider):
-    data = random.Random(22).randbytes(500)
-    _, enc_path = encrypt(work_dir, receiver, "document.bin", data)
-    assert_plaintext_not_recovered(work_dir, outsider.private_path, enc_path, "document.bin", data)
-
-
-def test_tampered_kem_ciphertext_does_not_recover_the_plaintext(work_dir, receiver):
-    # Implicit rejection: decapsulation returns an unrelated key, no error.
-    data = random.Random(23).randbytes(500)
-    _, enc_path = encrypt(work_dir, receiver, "document.bin", data)
-    modify_base64_file(enc_path.with_name("document.bin.ct"), 10)
-    assert_plaintext_not_recovered(work_dir, receiver.private_path, enc_path, "document.bin", data)
+@pytest.mark.parametrize("kind", SCHEMES)
+def test_every_encryption_uses_a_fresh_kem_ciphertext(work_dir, keys, kind):
+    _, enc = encrypt(work_dir, keys, kind, "s.txt", b"same")
+    first = enc.read_bytes()
+    _, enc = encrypt(work_dir, keys, kind, "s.txt", b"same")
+    assert first[8:100] != enc.read_bytes()[8:100]
 
 
-def test_known_limitation_file_ciphertext_is_not_authenticated(work_dir, receiver):
-    """CBC without a MAC: a modified .enc file decrypts without any error.
-
-    Flipping one bit of ciphertext block 0 garbles plaintext block 0 and
-    flips the same bit of plaintext block 1; the rest is unchanged.
-    """
-    data = random.Random(24).randbytes(64)
-    _, enc_path = encrypt(work_dir, receiver, "document.bin", data)
-    modify_base64_file(enc_path, 3)
-
-    kyber_aes_decrypt_file(receiver.private_path, str(enc_path))
-    restored = (work_dir / "Decrypted Files" / "document.bin").read_bytes()
-    assert len(restored) == len(data)
-    assert restored[:16] != data[:16]
-    expected_second_block = bytearray(data[16:32])
-    expected_second_block[3] ^= 0x01
-    assert restored[16:32] == bytes(expected_second_block)
-    assert restored[32:] == data[32:]
+@pytest.mark.parametrize("kind", SCHEMES)
+@pytest.mark.parametrize("where", ["suite", "kem_ciphertext", "kem_last_byte", "nonce", "body", "tag"])
+def test_any_modification_is_detected(work_dir, keys, kind, where):
+    _, enc = encrypt(work_dir, keys, kind, "t.txt", b"tamper" * 30)
+    raw = bytearray(enc.read_bytes())
+    n = SCHEMES[kind].kem_ct
+    position = {"suite": 5, "kem_ciphertext": 8, "kem_last_byte": 7 + n, "nonce": 8 + n,
+                "body": 20 + n, "tag": len(raw) - 1}[where]
+    raw[position] ^= 0x01
+    enc.write_bytes(bytes(raw))
+    with pytest.raises(ValueError):
+        SCHEMES[kind].decrypt(keys[kind, "receiver"].private_path, str(enc))
+    assert not (work_dir / "Decrypted Files" / "t.txt").exists()
 
 
-@pytest.mark.parametrize("iv_hex, message", [
-    (IV_HEX[:30], "IV must be 16 bytes"),
-    (IV_HEX + "00", "IV must be 16 bytes"),
-    ("this is not hexadecimal, not at all", None),
-])
-def test_iv_must_be_32_hex_characters(work_dir, receiver, iv_hex, message):
-    source = work_dir / "document.bin"
-    source.write_bytes(b"data")
-    with pytest.raises(ValueError, match=message):
-        kyber_aes_encrypt_file(receiver.public_path, str(source), iv_hex)
-    assert not (work_dir / "Encrypted Files").exists()
+@pytest.mark.parametrize("kind", SCHEMES)
+def test_wrong_private_key_is_rejected(work_dir, keys, kind):
+    _, enc = encrypt(work_dir, keys, kind, "t.txt", b"data")
+    with pytest.raises(envelope.DecryptionError, match="authentication failed"):
+        SCHEMES[kind].decrypt(keys[kind, "outsider"].private_path, str(enc))
+
+
+@pytest.mark.parametrize("kind", SCHEMES)
+def test_key_of_the_wrong_type_is_refused(work_dir, keys, kind):
+    other = "hybrid" if kind == "mlkem" else "mlkem"
+    source = work_dir / "a.txt"
+    source.write_bytes(b"a")
+    with pytest.raises(ValueError, match="bytes expected"):
+        SCHEMES[kind].encrypt(keys[other, "receiver"].public_path, str(source))
+
+
+def test_known_limitation_kem_modes_do_not_authenticate_the_sender(work_dir, keys):
+    """Anyone with the receiver's public key can create a file that decrypts correctly."""
+    _, enc = encrypt(work_dir, keys, "hybrid", "forged.txt", b"from anybody")
+    xwing_decrypt_file(keys["hybrid", "receiver"].private_path, str(enc))
+    assert (work_dir / "Decrypted Files" / "forged.txt").read_bytes() == b"from anybody"

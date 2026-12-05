@@ -1,9 +1,11 @@
+import queue
 import threading
 import tkinter as tk
 from tkinter import ttk
 
 from Algorithms.AES_Hybrid_dec import decrypt_hybrid_file
 from Algorithms.AES_Kyber_dec import kyber_aes_decrypt_file
+from Algorithms.AES_XWing_dec import xwing_decrypt_file
 from Algorithms.AESdec_file import process_and_restore
 from Windows.decryption_forms import FORM_MAPPINGS
 from Algorithms.AESdec import aes_decrypt
@@ -14,7 +16,8 @@ DECRYPTION_FUNCTIONS = {
     "aes_decrypt": aes_decrypt,
     "process_and_restore" : process_and_restore,
     "decrypt_hybrid_file" : decrypt_hybrid_file,
-    "kyber_aes_decrypt_file":kyber_aes_decrypt_file
+    "kyber_aes_decrypt_file":kyber_aes_decrypt_file,
+    "xwing_decrypt_file": xwing_decrypt_file,
 }
 
 
@@ -91,20 +94,34 @@ class Decryption(tk.Toplevel):
                 self.form_fields[algo] = form_class(self.form_frame,
                                                     lambda *args: self.decrypt_data(decryption_function, *args))
 
-    def decrypt_data(self, decrypt_function, *args):
+    def decrypt_data(self, function, *args):
+        """Run function in a worker thread and show its result in the log.
+
+        Tk widgets may only be touched by the thread that runs the main loop.
+        The form values are therefore read here, before the thread starts, and
+        the worker hands its result back through a queue that the main loop
+        polls with after(). (v1.0 read and wrote widgets from the worker
+        thread, which crashed with some Tcl/Tk builds.)
+        """
+        values = []
+        for entry in args:
+            if isinstance(entry, tk.Text):
+                values.append(entry.get("1.0", "end-1c"))
+            else:
+                values.append(entry.get())
+        results = queue.Queue()
+
         def worker():
             try:
-                values = []
-                for entry in args:
-                    if isinstance(entry, tk.Text):  # Check if it's a Text widget
-                        value = entry.get("1.0", "end-1c")
-                    else:
-                        value = entry.get()
-                    values.append(value)
-
-                decrypted_text = decrypt_function(*values)
-                self.log(f"Decrypted: {decrypted_text}\n")
+                results.put(f"Decrypted: {function(*values)}\n")
             except Exception as e:
-                self.log(f"Error: {str(e)}\n")
+                results.put(f"Error: {e}\n")
+
+        def poll():
+            try:
+                self.log(results.get_nowait())
+            except queue.Empty:
+                self.after(50, poll)
 
         threading.Thread(target=worker, daemon=True).start()
+        self.after(50, poll)
