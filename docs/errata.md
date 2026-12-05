@@ -113,6 +113,12 @@ Status values:
 
 ### 5. Kyber: status of the standard and deviations from it
 
+> **Status after graduation: resolved by replacement.** The Kyber-style KEM
+> described below was replaced by `Algorithms/ml_kem.py`, a from-scratch
+> implementation of ML-KEM (FIPS 203) that reproduces NIST's ACVP test
+> vectors; see [Cryptographic upgrade](#cryptographic-upgrade-ml-kem-hybrid-kem-and-authenticated-encryption).
+> The text below documents v1.0 and the line numbers refer to the v1.0 module.
+
 - **Report (1.9, 3.7, 3.17, 3.18):** Kyber is being adopted by NIST as a new
   standard; the module implements the Kyber KEM.
 - **Standard:** NIST published the standard derived from Kyber on 13 August
@@ -365,6 +371,30 @@ fails leaves neither a partial archive nor a partial folder behind. The wire
 format is unchanged. The channel itself is still plain TCP without
 authentication or encryption.
 
+### Cryptographic upgrade: ML-KEM, hybrid KEM and authenticated encryption
+
+A second round of post-graduation work replaced the cryptography of the three
+public-key file modes. The aim was to turn the known limitations of v1.0
+(items 5, 11 and 12 above) into a design that follows current standards,
+while keeping the from-scratch character of the project where it matters most.
+
+| Area | v1.0 | Now | Files |
+| --- | --- | --- | --- |
+| Lattice KEM | Kyber-style KEM, cyclic NTT modulo `X^256 - 1`, biased sampling, own encodings; not interoperable | ML-KEM-512/768/1024 written from scratch according to FIPS 203: negacyclic NTT, rejection sampling, the standard's encodings and compression, input checks of section 7. Passes NIST's ACVP vectors and interoperates with OpenSSL | `Algorithms/ml_kem.py`, `Algorithms/Kyber_module.py` |
+| Hybrid KEM | none (the two pipelines were alternatives) | X25519 + ML-KEM-768 following X-Wing, with X25519 also written from scratch (RFC 7748). Reproduces the X-Wing test vectors | `Algorithms/hybrid_kem.py`, `Algorithms/x25519.py` |
+| RSA | Textbook RSA: unpadded signature and key wrap | RSA-OAEP (SHA-256) key wrap and RSA-PSS (SHA-256) signature that also covers the receiver's key; keys below 2048 bits refused | `Algorithms/AES_Hybrid_enc.py`, `AES_Hybrid_dec.py` |
+| Symmetric layer | AES-128-CBC (RSA mode) and AES-256-CBC (Kyber mode), no MAC, IV typed by the user | AES-256-GCM with the container header as associated data, key and nonce generated per file, KEM secrets passed through HKDF-SHA256 | `Algorithms/envelope.py` and the pipelines |
+| Output | Three Base64 files per encryption (`.enc`, `.key.enc` or `.ct`, `.iv`) | One binary container `.enc` | `Algorithms/envelope.py` |
+| GUI | Four modes; key and IV fields; RSA or Kyber keys | Five modes (new hybrid mode); no key or IV fields in the public-key modes; RSA, ML-KEM-1024 or hybrid keys; widgets touched only by the main thread | `Windows/` |
+| Tests | 588 | Rewritten tests for the changed modules, new tests for ML-KEM (NIST vectors, OpenSSL as oracle), X25519, the hybrid KEM, the container and key generation | `tests/` |
+| Benchmark | Kyber-style KEM next to textbook RSA | RSA-2048/3072, X25519, ML-KEM and the hybrid KEM, in OpenSSL and in this project's code, with charts | `benchmarks/`, `docs/images/bench-*.png` |
+
+The modes `AES CBC` and `AES CBC FILE`, which demonstrate the project's own
+AES-128-CBC, are unchanged. `rsa_function.py` is unchanged as well but no
+longer used by the application; its tests still demonstrate why textbook RSA
+is insecure. The design is described in [architecture.md](architecture.md#6-modes-inputs-and-output-files)
+and analysed in the [technical report](technical-report.pdf).
+
 ### Defects found by the test suite and fixed
 
 The test suite was written while the algorithm code was still as in v1.0.
@@ -490,11 +520,16 @@ failure and then fixed; the suite now passes without expected failures.
   not be decrypted by v1.0 either (defect 2); their ciphertext is intact and
   was recovered in a check by combining the v1.0 block cipher with a standard
   Base64 decoder.
-- **Mode `AES CBC`, RSA + AES pipeline, Kyber + AES pipeline.** The modules
-  behind these modes are unchanged, apart from the handling of modified
-  ciphertexts in Kyber decapsulation (defect 3). Output written by v1.0 in
-  these modes is read by the current version.
-- **Key files.** The formats of the RSA and Kyber key files are unchanged.
+- **Mode `AES CBC`.** Unchanged; output written by v1.0 is read by the
+  current version.
+- **RSA and Kyber modes (breaking change).** Files encrypted by v1.0 in the
+  modes `AES CBC HYBRID` and `AES CBC KYBER` cannot be decrypted by the
+  current version: the container format, the RSA padding, the KEM and the AES
+  mode all changed (see the cryptographic upgrade above). The current version
+  refuses such files with a message that mentions v1.0. Decrypt them with
+  `git checkout v1.0` and encrypt them again.
+- **Key files.** RSA key files (PEM) are unchanged and still usable. Kyber key
+  files of v1.0 (`Keys/Kyber/`) cannot be used with ML-KEM; generate new keys.
 - **File transfer.** The wire format is unchanged, and the test suite replays
   the v1.0 sender against the current receiver. The current receiver rejects
   some input that v1.0 accepted: an archive name that contains a path, a
