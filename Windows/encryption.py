@@ -1,3 +1,4 @@
+import queue
 import threading
 import tkinter as tk
 from tkinter import ttk
@@ -93,39 +94,34 @@ class Encryption(tk.Toplevel):
                 self.form_fields[algo] = form_class(self.form_frame,
                                                     lambda *args: self.encrypt_data(encryption_function, *args))
 
-    # def encrypt_data(self, encrypt_function, *args):
-    #     try:
-    #         values = []
-    #         for entry in args:
-    #             if isinstance(entry, tk.Text):
-    #                 value = entry.get("1.0", "end-1c")
-    #             else:
-    #                 value = entry.get()
-    #             values.append(value)
-    #         encrypted_text = encrypt_function(*values)
-    #         self.log(f"Encrypt: {encrypted_text}\n")
-    #     except Exception as e:
-    #         self.log(f"Error: {str(e)}\n")
-    def encrypt_data(self, encrypt_function, *args):
+    def encrypt_data(self, function, *args):
+        """Run function in a worker thread and show its result in the log.
+
+        Tk widgets may only be touched by the thread that runs the main loop.
+        The form values are therefore read here, before the thread starts, and
+        the worker hands its result back through a queue that the main loop
+        polls with after(). (v1.0 read and wrote widgets from the worker
+        thread, which crashed with some Tcl/Tk builds.)
+        """
+        values = []
+        for entry in args:
+            if isinstance(entry, tk.Text):
+                values.append(entry.get("1.0", "end-1c"))
+            else:
+                values.append(entry.get())
+        results = queue.Queue()
+
         def worker():
             try:
-                values = []
-                for entry in args:
-                    if isinstance(entry, tk.Text):
-                        value = entry.get("1.0", "end-1c")
-                    else:
-                        value = entry.get()
-                    values.append(value)
-
-                result = encrypt_function(*values)
-
-                # Safe logging from background thread using `after`
-                self.after(0, self.log, f"Encrypt: {result}\n")
-
-                # self.destroy()
-                # transfer_window = FileTransferGUI()
+                results.put(f"Encrypt: {function(*values)}\n")
             except Exception as e:
-                self.after(0, self.log, f"Error: {str(e)}\n")
+                results.put(f"Error: {e}\n")
 
-        # Run the encryption in a separate thread
+        def poll():
+            try:
+                self.log(results.get_nowait())
+            except queue.Empty:
+                self.after(50, poll)
+
         threading.Thread(target=worker, daemon=True).start()
+        self.after(50, poll)

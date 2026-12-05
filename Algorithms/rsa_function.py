@@ -1,3 +1,12 @@
+"""
+Textbook RSA: bare modular exponentiation without padding.
+
+Used by the RSA pipeline up to v1.0. After graduation the pipeline moved to
+RSA-OAEP and RSA-PSS (Algorithms/AES_Hybrid_enc.py); these functions are no
+longer used by the application and stay only for tests/test_rsa_textbook.py,
+which demonstrates why unpadded RSA is insecure (deterministic, malleable,
+signatures that multiply into forgeries).
+"""
 def bytes_to_int(b):
     return int.from_bytes(b, byteorder='big')
 
