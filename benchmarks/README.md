@@ -1,4 +1,17 @@
-# Benchmarks
+# Benchmarks and verification
+
+Two scripts, each of which records its environment (date, commit, Python, CPU, `cryptography` and
+OpenSSL versions) in its report:
+
+- `verify_conformance.py` checks correctness: the pytest suite per module, every NIST ACVP vector
+  for ML-KEM, the X-Wing and RFC 7748 vectors, and random cross-checks against OpenSSL and kyber-py.
+  Recorded run: [VERIFICATION.md](VERIFICATION.md). Exit status 1 if any check fails.
+
+      python benchmarks/verify_conformance.py --out benchmarks/VERIFICATION.md   # about a minute
+
+- `bench_kem.py` measures speed and size, described below. Recorded run: [RESULTS.md](RESULTS.md).
+
+## bench_kem.py
 
 `bench_kem.py` compares RSA with ML-KEM and with the hybrid X25519 + ML-KEM-768, in time and in
 bytes, and prints a Markdown report in three parts:
@@ -25,6 +38,6 @@ are the output of one run; the charts are `docs/images/bench-time.png` and
 `docs/images/bench-sizes.png`.
 
 **How to read the numbers.** Only the OpenSSL rows compare *algorithms*. The rows marked "this
-project" are readable, unoptimised Python and show what such code costs; they are 30 to 220 times
+project" are readable, unoptimised Python and show what such code costs; they are 25 to 170 times
 slower than OpenSSL. The sizes do not depend on the implementation. Timings vary from machine to
 machine and, for RSA key generation, from run to run.

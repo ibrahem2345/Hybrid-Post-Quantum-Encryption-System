@@ -6,7 +6,7 @@ Run from the repository root:
     pytest                  # whole suite, about 10 seconds
     pytest -m "not slow"    # without the 12 tests that run a quantum circuit on the Aer simulator
 
-The suite has 918 tests. It needs neither a display nor Tkinter, no test contacts IBM Quantum, and
+The suite has 920 tests. It needs neither a display nor Tkinter, no test contacts IBM Quantum, and
 tests that touch the file system work in pytest's temporary directories. Nothing is skipped on
 Linux; one test in `test_transfer.py` is skipped where symbolic links cannot be created, and the
 tests that use OpenSSL's ML-KEM as an oracle are skipped with `cryptography` older than 47.
@@ -28,7 +28,7 @@ tests that use OpenSSL's ML-KEM as an oracle are skipped with `cryptography` old
 | `test_classical_shor.py` | 52 | Factoring of semiprimes up to 16 bits, every possible base for small moduli |
 | `test_quantum_shor.py` | 38 | Inverse QFT against the DFT matrix, read-out of an exact phase, the XOR "multiplier", period post-processing, factoring 15 and 21 on Aer, qubit limits |
 | `test_transfer.py` | 85 | Wire format, hostile headers and file names, path traversal, truncated streams, ZIP validation, refusal of a transfer into an existing folder |
-| `test_static_checks.py` | 151 | Every source file compiles, no hard-coded credentials, the logic of the Shor and transfer windows without a display |
+| `test_static_checks.py` | 153 | Every source file compiles, no hard-coded credentials, the logic of the Shor and transfer windows without a display |
 
 The vectors in [vectors/](vectors/) come from NIST's ACVP server (`ML-KEM-*.json.gz`: all 240 tests
 of the FIPS 203 vector set, values unchanged) and from the X-Wing draft (`xwing.json`, complete).

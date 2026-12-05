@@ -42,7 +42,7 @@ code is tested against published vectors but is neither audited nor constant tim
   measurements are post-processed and verified classically.
 - **Also from scratch:** AES-128-CBC (key schedule, rounds, PKCS#7, Base64) and SHA-256, both
   checked against FIPS vectors.
-- **Tested:** 918 pytest tests, all passing, which a CI workflow runs on Python 3.11, 3.12 and
+- **Tested:** 920 pytest tests, all passing, which a CI workflow runs on Python 3.11, 3.12 and
   3.13.
 
 ## Academic context
@@ -289,7 +289,7 @@ pytest                  # whole suite, about 15 seconds
 pytest -m "not slow"    # skips the 12 tests that simulate quantum circuits
 ```
 
-The suite has 918 tests. All of them pass, and nothing is skipped on Linux with current
+The suite has 920 tests. All of them pass, and nothing is skipped on Linux with current
 dependencies. It needs neither a display nor Tkinter, and no test contacts IBM Quantum. The
 [CI workflow](.github/workflows/tests.yml) runs it on Python 3.11, 3.12 and 3.13.
 
@@ -307,39 +307,61 @@ Reference points:
 The three public-key modes and the key dialog were also driven end to end in the real windows under
 Xvfb. [tests/README.md](tests/README.md) describes each of the 16 test modules.
 
+## Verification results
+
+`python benchmarks/verify_conformance.py` reruns every correctness check and writes a report with
+the environment it ran in; the recorded run is [benchmarks/VERIFICATION.md](benchmarks/VERIFICATION.md)
+(5 December 2026, CPython 3.13.18, OpenSSL 4.0.2, Linux x86_64, Intel Xeon at 2.10 GHz).
+
+| Check | Passed | Failed |
+| --- | ---: | ---: |
+| pytest suite, 16 test modules | 920 | 0 |
+| NIST ACVP vectors for ML-KEM (FIPS 203): key generation 75, encapsulation 75, decapsulation 30 (15 with modified ciphertexts), key checks 60 | 240 | 0 |
+| X-Wing vectors of the hybrid KEM | 3 | 0 |
+| RFC 7748 vectors of X25519, including 1000 iterations | 3 | 0 |
+| ML-KEM-768 and ML-KEM-1024 against OpenSSL, 500 random trials of 4 checks each: same public key from the same seed, decapsulation in both directions, same rejection key | 4000 | 0 |
+| ML-KEM-512, -768 and -1024 against kyber-py, an independent Python implementation: same keys and ciphertexts, 100 trials of 2 checks each | 600 | 0 |
+| X25519 against OpenSSL, 500 random key pairs | 500 | 0 |
+| Hybrid KEM, 100 random round trips | 100 | 0 |
+
+The three public-key modes and the key dialog were also run end to end in the real windows (Linux,
+Tk 9.0), and the CI workflow runs the test suite on Python 3.11, 3.12 and 3.13 for every change.
+
 ## Benchmarks
 
 `python benchmarks/bench_kem.py` measures key establishment for RSA, X25519, ML-KEM and the hybrid
 KEM, in OpenSSL's compiled code (through the `cryptography` library) and in this project's Python
-([what it measures](benchmarks/README.md), [full results](benchmarks/RESULTS.md)). One run on
-CPython 3.13, OpenSSL 4.0, 4 virtual CPUs:
+([what it measures](benchmarks/README.md), [full results](benchmarks/RESULTS.md),
+[raw data](benchmarks/results.json)). One run on 5 December 2026: CPython 3.13.18, `cryptography`
+50.0.1 with OpenSSL 4.0.2, Linux x86_64, Intel Xeon at 2.10 GHz with 4 logical CPUs, median of 21
+runs per operation:
 
-![Time per operation for each scheme on a log scale. In OpenSSL, ML-KEM-768 takes about 0.1 ms for key generation and 0.02 to 0.04 ms to encapsulate and decapsulate, while RSA-2048 needs 37 ms to generate a key and 0.4 ms to unwrap. This project's Python ML-KEM takes 3 to 10 ms per operation.](docs/images/bench-time.png)
+![Time per operation for each scheme on a log scale. In OpenSSL, ML-KEM-768 takes about 0.1 ms for key generation and 0.02 to 0.04 ms to encapsulate and decapsulate, while RSA-2048 needs 36 ms to generate a key and 0.4 ms to unwrap. This project's Python ML-KEM takes 3 to 10 ms per operation.](docs/images/bench-time.png)
 
 ![Public key and ciphertext size in bytes: RSA-2048 294 and 256, RSA-3072 422 and 384, X25519 32 and 32, ML-KEM-512 800 and 768, ML-KEM-768 1184 and 1088, ML-KEM-1024 1568 and 1568, hybrid X25519 + ML-KEM-768 1216 and 1120.](docs/images/bench-sizes.png)
 
 | Scheme (OpenSSL) | Key generation | Encapsulate / wrap | Decapsulate / unwrap | Public key | Ciphertext |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| RSA-2048 (OAEP) | 36.5 ms | 0.027 ms | 0.39 ms | 294 B | 256 B |
-| RSA-3072 (OAEP) | 137 ms | 0.054 ms | 1.0 ms | 422 B | 384 B |
-| X25519 | 0.036 ms | 0.074 ms | 0.037 ms | 32 B | 32 B |
-| ML-KEM-768 | 0.098 ms | 0.023 ms | 0.035 ms | 1184 B | 1088 B |
-| ML-KEM-1024 | 0.138 ms | 0.031 ms | 0.048 ms | 1568 B | 1568 B |
+| RSA-2048 (OAEP) | 36.0 ms | 0.028 ms | 0.41 ms | 294 B | 256 B |
+| RSA-3072 (OAEP) | 222 ms | 0.057 ms | 0.98 ms | 422 B | 384 B |
+| X25519 | 0.041 ms | 0.090 ms | 0.039 ms | 32 B | 32 B |
+| ML-KEM-768 | 0.098 ms | 0.035 ms | 0.035 ms | 1184 B | 1088 B |
+| ML-KEM-1024 | 0.222 ms | 0.048 ms | 0.045 ms | 1568 B | 1568 B |
 
 | This project (pure Python) | Key generation | Encapsulate | Decapsulate |
 | --- | ---: | ---: | ---: |
-| ML-KEM-768 | 3.9 ms | 5.0 ms | 6.0 ms |
-| ML-KEM-1024 | 5.5 ms | 9.8 ms | 8.1 ms |
-| X25519 + ML-KEM-768 (hybrid) | 5.0 ms | 7.4 ms | 12.5 ms |
+| ML-KEM-768 | 3.7 ms | 4.8 ms | 6.0 ms |
+| ML-KEM-1024 | 5.4 ms | 6.5 ms | 7.6 ms |
+| X25519 + ML-KEM-768 (hybrid) | 4.8 ms | 7.4 ms | 11.8 ms |
 
 **What the numbers show.** ML-KEM is not slower than RSA: in OpenSSL it generates keys about 370
-times faster than RSA-2048 and decapsulates about 10 times faster than RSA-2048 unwraps, at a
+times faster than RSA-2048 and decapsulates about 12 times faster than RSA-2048 unwraps, at a
 higher security level (RSA-2048 is about 112-bit classical security and broken by a large quantum
 computer). The price of post-quantum security is **size**: an ML-KEM-768 public key plus
 ciphertext is about 2.3 KB against 550 bytes for RSA-2048 and 64 bytes for X25519. The hybrid KEM
-adds only 64 bytes and one X25519 operation to ML-KEM-768. This project's readable Python is 30 to
-220 times slower than OpenSSL, which is still fast enough for the application: encrypting a 1 MiB
-file takes about 11 ms in the hybrid mode and 47 ms in the RSA mode, most of which is the
+adds only 64 bytes and one X25519 operation to ML-KEM-768. This project's readable Python is 25 to
+170 times slower than OpenSSL, which is still fast enough for the application: encrypting a 1 MiB
+file takes about 10 ms in the hybrid mode and 45 ms in the RSA mode, most of which is the
 `cryptography` library loading and checking the RSA private key (about 40 ms).
 
 ## Security notes and known limitations
@@ -401,7 +423,7 @@ with CPython 3.13 and Tk 9.0; the changes made after v1.0 were not tested on Win
 │   ├── transfer_utils.py                       Transfer protocol and validation, no Tkinter
 │   └── attack_gui.py                           Shor attack window
 ├── tests/                  pytest suite (16 test modules) and the NIST / X-Wing test vectors
-├── benchmarks/             bench_kem.py and the results of one run
+├── benchmarks/             bench_kem.py, verify_conformance.py and their recorded results
 ├── docs/                   Technical report, architecture, report summary, errata, images
 ├── .github/workflows/      CI: pytest on Python 3.11, 3.12 and 3.13
 └── requirements.txt, requirements-dev.txt, pytest.ini, LICENSE
