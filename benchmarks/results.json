@@ -4,31 +4,31 @@
    "scheme": "RSA-2048",
    "implementation": "OpenSSL",
    "quantum_safe": "no",
-   "keygen_ms": 36.45945400000983,
-   "encaps_ms": 0.02730910112355493,
-   "decaps_ms": 0.3888383653838026,
+   "keygen_ms": 36.03145999997537,
+   "encaps_ms": 0.02825603546101555,
+   "decaps_ms": 0.41194508695612153,
    "public_bytes": 294,
    "ciphertext_bytes": 256,
-   "private_bytes": 1218
+   "private_bytes": 1216
   },
   {
    "scheme": "RSA-3072",
    "implementation": "OpenSSL",
    "quantum_safe": "no",
-   "keygen_ms": 136.5218170000162,
-   "encaps_ms": 0.05385596091215499,
-   "decaps_ms": 1.0204908823505534,
+   "keygen_ms": 221.9885450000163,
+   "encaps_ms": 0.057465989090959825,
+   "decaps_ms": 0.9769598500000143,
    "public_bytes": 422,
    "ciphertext_bytes": 384,
-   "private_bytes": 1793
+   "private_bytes": 1792
   },
   {
    "scheme": "X25519",
    "implementation": "OpenSSL",
    "quantum_safe": "no",
-   "keygen_ms": 0.0360828857677514,
-   "encaps_ms": 0.07407068283601231,
-   "decaps_ms": 0.03725536898385204,
+   "keygen_ms": 0.04118900699297937,
+   "encaps_ms": 0.08983039923947553,
+   "decaps_ms": 0.038860870026503076,
    "public_bytes": 32,
    "ciphertext_bytes": 32,
    "private_bytes": 32
@@ -37,9 +37,9 @@
    "scheme": "ML-KEM-768",
    "implementation": "OpenSSL",
    "quantum_safe": "yes",
-   "keygen_ms": 0.09846446268672132,
-   "encaps_ms": 0.023392864303217797,
-   "decaps_ms": 0.03513119805835602,
+   "keygen_ms": 0.09767114084512744,
+   "encaps_ms": 0.035087484210520666,
+   "decaps_ms": 0.035307441326544765,
    "public_bytes": 1184,
    "ciphertext_bytes": 1088,
    "private_bytes": 2400
@@ -48,9 +48,9 @@
    "scheme": "ML-KEM-1024",
    "implementation": "OpenSSL",
    "quantum_safe": "yes",
-   "keygen_ms": 0.13831356249956647,
-   "encaps_ms": 0.030964373250438427,
-   "decaps_ms": 0.04770587439608332,
+   "keygen_ms": 0.2220971724137473,
+   "encaps_ms": 0.048080771144290865,
+   "decaps_ms": 0.04499599109130829,
    "public_bytes": 1568,
    "ciphertext_bytes": 1568,
    "private_bytes": 3168
@@ -59,9 +59,9 @@
    "scheme": "X25519",
    "implementation": "this project",
    "quantum_safe": "no",
-   "keygen_ms": 1.1992244999987633,
-   "encaps_ms": 2.5616006250004375,
-   "decaps_ms": 1.263907933336365,
+   "keygen_ms": 1.1695726250007255,
+   "encaps_ms": 2.419050125002542,
+   "decaps_ms": 1.250717562500725,
    "public_bytes": 32,
    "ciphertext_bytes": 32,
    "private_bytes": 32
@@ -70,9 +70,9 @@
    "scheme": "ML-KEM-512",
    "implementation": "this project",
    "quantum_safe": "yes",
-   "keygen_ms": 2.921501833346459,
-   "encaps_ms": 3.690123800015499,
-   "decaps_ms": 4.325440249999701,
+   "keygen_ms": 2.7064437142842377,
+   "encaps_ms": 3.4888765999994575,
+   "decaps_ms": 4.135270750005304,
    "public_bytes": 800,
    "ciphertext_bytes": 768,
    "private_bytes": 1632
@@ -81,9 +81,9 @@
    "scheme": "ML-KEM-768",
    "implementation": "this project",
    "quantum_safe": "yes",
-   "keygen_ms": 3.874363199997788,
-   "encaps_ms": 4.981089500006419,
-   "decaps_ms": 5.973670333332848,
+   "keygen_ms": 3.7420976000021255,
+   "encaps_ms": 4.838312750003126,
+   "decaps_ms": 6.024153666667568,
    "public_bytes": 1184,
    "ciphertext_bytes": 1088,
    "private_bytes": 2400
@@ -92,9 +92,9 @@
    "scheme": "ML-KEM-1024",
    "implementation": "this project",
    "quantum_safe": "yes",
-   "keygen_ms": 5.488748333315622,
-   "encaps_ms": 9.775042999990546,
-   "decaps_ms": 8.064696999952048,
+   "keygen_ms": 5.4260053333337055,
+   "encaps_ms": 6.481317999998737,
+   "decaps_ms": 7.617706000004887,
    "public_bytes": 1568,
    "ciphertext_bytes": 1568,
    "private_bytes": 3168
@@ -103,9 +103,9 @@
    "scheme": "X25519 + ML-KEM-768",
    "implementation": "this project",
    "quantum_safe": "hybrid",
-   "keygen_ms": 5.033550666666997,
-   "encaps_ms": 7.405111499963368,
-   "decaps_ms": 12.48541200004638,
+   "keygen_ms": 4.845725500004505,
+   "encaps_ms": 7.395698999999922,
+   "decaps_ms": 11.812571999996635,
    "public_bytes": 1216,
    "ciphertext_bytes": 1120,
    "private_bytes": 32
@@ -114,26 +114,26 @@
  "pipelines": [
   {
    "pipeline": "RSA-OAEP + RSA-PSS + AES-256-GCM",
-   "encrypt_ms": 46.739874999957465,
-   "decrypt_ms": 48.27141099997334,
+   "encrypt_ms": 45.148544999989326,
+   "decrypt_ms": 44.07503300001281,
    "overhead_bytes": 552
   },
   {
    "pipeline": "ML-KEM-1024 + AES-256-GCM",
-   "encrypt_ms": 14.327702000002773,
-   "decrypt_ms": 10.279640000021573,
+   "encrypt_ms": 9.689251999986936,
+   "decrypt_ms": 11.152554999995345,
    "overhead_bytes": 1604
   },
   {
    "pipeline": "X25519 + ML-KEM-768 + AES-256-GCM",
-   "encrypt_ms": 10.957823000012468,
-   "decrypt_ms": 14.89718699997411,
+   "encrypt_ms": 9.812214500001915,
+   "decrypt_ms": 25.24439900000175,
    "overhead_bytes": 1156
   }
  ],
  "aes": {
   "kib": 16,
-  "from_scratch_mb_s": 0.0452653265534622,
-  "library_gcm_mb_s": 7699.2143819216235
+  "from_scratch_mb_s": 0.04789429955238013,
+  "library_gcm_mb_s": 7620.926472172362
  }
 }

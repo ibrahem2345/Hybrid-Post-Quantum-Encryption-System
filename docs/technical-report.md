@@ -135,7 +135,10 @@ matching output means every intermediate step matches the standard bit for bit.
 **OpenSSL as an oracle.** The `cryptography` library exposes OpenSSL's ML-KEM-768 and -1024 and
 accepts the 64-byte seed $d \,\|\, z$. The tests generate keys from random seeds on both sides and
 check that the public keys are identical, that OpenSSL decapsulates our ciphertexts, that we
-decapsulate OpenSSL's, and that both agree on the rejection key of a modified ciphertext.
+decapsulate OpenSSL's, and that both agree on the rejection key of a modified ciphertext. The recorded
+verification run (`benchmarks/VERIFICATION.md`) performed 4000 such checks with random inputs,
+plus 600 against kyber-py, a separate Python implementation that also covers ML-KEM-512, with no
+difference.
 
 **Properties.** The NTT-based product is compared with a schoolbook negacyclic product, and a
 dedicated test checks $X^{128} \cdot X^{128} = -1$, the property the prototype violated. Further
@@ -145,7 +148,7 @@ the encodings and the rejection sampler against an independent reading of the SH
 X25519 is tested with the vectors of RFC 7748 including the 1000-fold iteration, and against
 OpenSSL; the hybrid KEM with the published X-Wing vectors. The file pipelines are tested with
 independent decryption code, with a modification of every field of the container, with wrong
-keys, and with a signature-forwarding attack. In total the suite has 918 tests, which a CI
+keys, and with a signature-forwarding attack. In total the suite has 920 tests, which a CI
 workflow runs on Python 3.11 to 3.13. Finally, the three encryption modes were driven through
 the real Tkinter windows under a virtual display.
 
@@ -187,22 +190,23 @@ convert old files with the tagged version.
 
 # 6. Evaluation
 
-All measurements are medians over 21 runs on CPython 3.13 with OpenSSL 4.0 on four virtual CPUs;
+All measurements are medians over 21 runs on CPython 3.13 with OpenSSL 4.0 on an Intel Xeon
+(2.1 GHz, four logical CPUs);
 the script and the raw results are in the repository. Table 1 compares the algorithms in OpenSSL's
 compiled implementations, where the comparison is meaningful.
 
 | Scheme | KeyGen | Encaps | Decaps | Public key | Ciphertext |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| RSA-2048 (OAEP) | 36.5 ms | 0.027 ms | 0.389 ms | 294 B | 256 B |
-| RSA-3072 (OAEP) | 137 ms | 0.054 ms | 1.0 ms | 422 B | 384 B |
-| X25519 | 0.036 ms | 0.074 ms | 0.037 ms | 32 B | 32 B |
-| ML-KEM-768 | 0.098 ms | 0.023 ms | 0.035 ms | 1184 B | 1088 B |
-| ML-KEM-1024 | 0.138 ms | 0.031 ms | 0.048 ms | 1568 B | 1568 B |
+| RSA-2048 (OAEP) | 36.0 ms | 0.028 ms | 0.412 ms | 294 B | 256 B |
+| RSA-3072 (OAEP) | 222 ms | 0.057 ms | 0.977 ms | 422 B | 384 B |
+| X25519 | 0.041 ms | 0.090 ms | 0.039 ms | 32 B | 32 B |
+| ML-KEM-768 | 0.098 ms | 0.035 ms | 0.035 ms | 1184 B | 1088 B |
+| ML-KEM-1024 | 0.222 ms | 0.048 ms | 0.045 ms | 1568 B | 1568 B |
 
 : Table 1. Key establishment in OpenSSL (via `cryptography` 50).
 
 ML-KEM-768 is faster than RSA-2048 in every operation: key generation by a factor of about 370,
-decapsulation by about 11, while offering NIST category 3 against roughly 112-bit classical
+decapsulation by about 12, while offering NIST category 3 against roughly 112-bit classical
 security for RSA-2048 and no security against a quantum adversary. The cost of post-quantum
 security is bandwidth: public key plus ciphertext take 2272 bytes for ML-KEM-768, against 550 for
 RSA-2048 and 64 for X25519. The hybrid KEM adds only 64 bytes and one X25519 operation to
@@ -210,10 +214,10 @@ ML-KEM-768, which is why hybrids are the default choice during the transition.
 
 ![Figure 1. Time per operation, log scale. OpenSSL rows compare algorithms; "this project" rows show the cost of readable Python.](images/bench-time.png){width=88%}
 
-The from-scratch Python code is 30 to 220 times slower than OpenSSL (ML-KEM-768: 3.9 ms key
-generation, 5.0 ms encapsulation, 6.0 ms decapsulation; hybrid decapsulation 12.5 ms), still
+The from-scratch Python code is 25 to 170 times slower than OpenSSL (ML-KEM-768: 3.7 ms key
+generation, 4.8 ms encapsulation, 6.0 ms decapsulation; hybrid decapsulation 11.8 ms), still
 about four times faster than the NumPy-based prototype at the same parameters. For the application
-this is negligible: encrypting a 1 MiB file takes about 11 ms in the hybrid mode and 47 ms in
+this is negligible: encrypting a 1 MiB file takes about 10 ms in the hybrid mode and 45 ms in
 the RSA mode, where about 40 ms are spent loading and validating the RSA private key.
 
 # 7. Security discussion and limitations
