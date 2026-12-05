@@ -2,8 +2,8 @@
 
 The reference points are, in order of authority:
 
-1. NIST's ACVP test vectors for FIPS 203 (tests/vectors/, 10 tests from every
-   test group): deterministic key generation, deterministic encapsulation,
+1. NIST's ACVP test vectors for FIPS 203 (tests/vectors/, all 240 tests):
+   deterministic key generation, deterministic encapsulation,
    decapsulation of valid and modified ciphertexts, and the input checks of
    section 7 on valid and invalid keys.
 2. The ML-KEM implementation of the `cryptography` library (OpenSSL), used

@@ -25,6 +25,6 @@ are the output of one run; the charts are `docs/images/bench-time.png` and
 `docs/images/bench-sizes.png`.
 
 **How to read the numbers.** Only the OpenSSL rows compare *algorithms*. The rows marked "this
-project" are readable, unoptimised Python and show what such code costs; they are 30 to 200 times
+project" are readable, unoptimised Python and show what such code costs; they are 30 to 220 times
 slower than OpenSSL. The sizes do not depend on the implementation. Timings vary from machine to
 machine and, for RSA key generation, from run to run.
