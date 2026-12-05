@@ -4,6 +4,7 @@ from tkinter import ttk
 
 from Algorithms.AES_Hybrid_dec import decrypt_hybrid_file
 from Algorithms.AES_Kyber_dec import kyber_aes_decrypt_file
+from Algorithms.AES_XWing_dec import xwing_decrypt_file
 from Algorithms.AESdec_file import process_and_restore
 from Windows.decryption_forms import FORM_MAPPINGS
 from Algorithms.AESdec import aes_decrypt
@@ -14,7 +15,8 @@ DECRYPTION_FUNCTIONS = {
     "aes_decrypt": aes_decrypt,
     "process_and_restore" : process_and_restore,
     "decrypt_hybrid_file" : decrypt_hybrid_file,
-    "kyber_aes_decrypt_file":kyber_aes_decrypt_file
+    "kyber_aes_decrypt_file":kyber_aes_decrypt_file,
+    "xwing_decrypt_file": xwing_decrypt_file,
 }
 
 

@@ -6,11 +6,7 @@ import threading
 import zipfile
 from datetime import datetime
 
-from cryptography.hazmat.backends import default_backend
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
-
-from Algorithms.Kyber_module import *
+from Windows.key_files import KEY_TYPES, KeysExistError, generate_key_pair
 from CONFIG import *
 from Windows.transfer_utils import send_archive, receive_and_extract
 
@@ -135,76 +131,37 @@ class FileTransferGUI(tk.Toplevel):
         self.update_files_list()
         self.log("Cleared file list")
 
-    import os
-    from tkinter import messagebox, simpledialog
+    def ask_key_type(self):
+        """Small modal dialog; returns "rsa", "mlkem", "hybrid" or None."""
+        dialog = tk.Toplevel(self)
+        dialog.title("Select Key Type")
+        dialog.transient(self)
+        choice = {"kind": None}
 
-    import os
-    from tkinter import messagebox
+        def pick(kind):
+            choice["kind"] = kind
+            dialog.destroy()
 
-    def generate_keys(self,
-                      rsa_private_key="private_key.pem", rsa_public_key="public_key.pem",
-                      kyber_private_key="kyber_private.key", kyber_public_key="kyber_public.key"):
-        # Base directory
-        base_dir = "Keys"
+        ttk.Label(dialog, text="Which key pair should be generated?").pack(padx=20, pady=10)
+        for kind, (_, _, _, label) in KEY_TYPES.items():
+            ttk.Button(dialog, text=label, command=lambda k=kind: pick(k)).pack(fill=tk.X, padx=20, pady=3)
+        ttk.Button(dialog, text="Cancel", command=dialog.destroy).pack(pady=10)
+        dialog.grab_set()
+        self.wait_window(dialog)
+        return choice["kind"]
 
-        # Ask user which key type to generate
-        choice = messagebox.askquestion("Select Key Type", "Generate RSA keys? (No = Kyber keys)", parent=self)
-
-        if choice == 'yes':
-            # RSA folder
-            rsa_dir = os.path.join(base_dir, "Rsa")
-            os.makedirs(rsa_dir, exist_ok=True)
-
-            rsa_priv_path = os.path.join(rsa_dir, rsa_private_key)
-            rsa_pub_path = os.path.join(rsa_dir, rsa_public_key)
-
-            if os.path.exists(rsa_priv_path) or os.path.exists(rsa_pub_path):
-                messagebox.showwarning("Keys Exist", "RSA keys already exist in the folder.", parent=self)
-                return
-
-            private_key = rsa.generate_private_key(
-                public_exponent=65537,
-                key_size=2048,
-                backend=default_backend()
-            )
-
-            with open(rsa_priv_path, "wb") as f:
-                f.write(private_key.private_bytes(
-                    encoding=serialization.Encoding.PEM,
-                    format=serialization.PrivateFormat.TraditionalOpenSSL,
-                    encryption_algorithm=serialization.NoEncryption()
-                ))
-
-            public_key = private_key.public_key()
-            with open(rsa_pub_path, "wb") as f:
-                f.write(public_key.public_bytes(
-                    encoding=serialization.Encoding.PEM,
-                    format=serialization.PublicFormat.SubjectPublicKeyInfo
-                ))
-
-            messagebox.showinfo("Keys Generated",
-                                f"RSA keys generated in '{rsa_dir}' folder.\nKeep your private key safe!", parent=self)
-
-        else:
-            kyber_dir = os.path.join(base_dir, "Kyber")
-            os.makedirs(kyber_dir, exist_ok=True)
-
-            kyber_priv_path = os.path.join(kyber_dir, kyber_private_key)
-            kyber_pub_path = os.path.join(kyber_dir, kyber_public_key)
-
-            if os.path.exists(kyber_priv_path) or os.path.exists(kyber_pub_path):
-                messagebox.showwarning("Keys Exist", "Kyber keys already exist in the folder.", parent=self)
-                return
-
-            # keygen() writes both key files itself
-            kyber_params = KyberParams.kyber1024()
-            keygen(kyber_pub_path, kyber_priv_path, kyber_params)
-
-
-
-            messagebox.showinfo("Keys Generated",
-                                f"Kyber keys generated in '{kyber_dir}' folder.\nKeep your private key safe!",
-                                parent=self)
+    def generate_keys(self):
+        kind = self.ask_key_type()
+        if kind is None:
+            return
+        try:
+            private_path, public_path = generate_key_pair(kind)
+        except KeysExistError as e:
+            messagebox.showwarning("Keys Exist", str(e), parent=self)
+            return
+        messagebox.showinfo("Keys Generated",
+                            f"{KEY_TYPES[kind][3]} keys generated:\n{public_path} (share this one)\n"
+                            f"{private_path} (keep this one secret)", parent=self)
 
     def update_files_list(self,):
         self.files_list.delete(0, tk.END)

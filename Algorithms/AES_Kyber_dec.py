@@ -1,49 +1,30 @@
-import binascii
-import os
-import base64
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-from cryptography.hazmat.backends import default_backend
-from cryptography.hazmat.primitives import serialization, hashes, padding
+"""
+ML-KEM pipeline, decryption side. See Algorithms/AES_Kyber_enc.py.
 
-from Algorithms.Kyber_module import *
-from Algorithms.rsa_function import rsa_verify, rsa_decrypt
+A modified KEM ciphertext is not detected by ML-KEM itself (implicit rejection
+returns a pseudorandom key); it is detected one step later, because that key
+fails the AES-GCM authentication.
+"""
+import hashlib
+
+from Algorithms import envelope, ml_kem
+from Algorithms.AES_Kyber_enc import PARAMS, read_key_file
 
 
 def kyber_aes_decrypt_file(receiver_private_key_path, input_path):
-    kyber_params = KyberParams.kyber1024()
+    """Decrypt a container written by kyber_aes_encrypt_file."""
+    dk = read_key_file(receiver_private_key_path, PARAMS.dk_size, f"an {PARAMS.name} private key")
+    with open(input_path, "rb") as f:
+        env = envelope.Envelope.from_bytes(f.read(), envelope.SUITE_ML_KEM_1024)
+    if len(env.key_material) != PARAMS.ct_size:
+        raise envelope.DecryptionError("KEM ciphertext has the wrong length")
+    shared_secret = ml_kem.decaps(dk, env.key_material, PARAMS)
+    aes_key = envelope.derive_key(shared_secret, envelope.SUITE_ML_KEM_1024)
+    plaintext = envelope.open_sealed(env, aes_key)
 
-    base_name = os.path.basename(input_path)
-    if base_name.endswith('.enc'):
-        base_name = base_name[:-4]
-
-    encrypted_folder = os.path.dirname(os.path.abspath(input_path))
-    output_path = "Decrypted Files"
-    os.makedirs(output_path, exist_ok=True)
-    ct_path = os.path.join(encrypted_folder, base_name + ".ct")
-    aes_key = decapsulate(receiver_private_key_path, ct_path, kyber_params)
-
-    with open(os.path.join(encrypted_folder, base_name + ".iv"), "rb") as f:
-        iv = base64.b64decode(f.read())
-    assert len(iv) == 16, "IV length should be 16 bytes"
-    with open(os.path.join(encrypted_folder, base_name + ".enc"), "rb") as f:
-        ciphertext = base64.b64decode(f.read())
-
-    cipher = Cipher(algorithms.AES(aes_key[:32]), modes.CBC(iv), backend=default_backend())
-    decryptor = cipher.decryptor()
-    padded_combined_data = decryptor.update(ciphertext) + decryptor.finalize()
-
-    unpadder = padding.PKCS7(128).unpadder()
-    plaintext = unpadder.update(padded_combined_data) + unpadder.finalize()
-
-    output_file = os.path.join(output_path, base_name)
-    with open(output_file, "wb") as f:
-        f.write(plaintext)
-
-    aes_key_hex = binascii.hexlify(aes_key).decode()
-    iv_hex = binascii.hexlify(iv).decode()
+    output_file = envelope.write_decrypted(input_path, plaintext)
     return (
-        f"Kyber-AES Decryption complete \n"
-        f"output_file: {output_file} \n\n"
-        f"aes_key_hex: {aes_key_hex} \n\n"
-        f"iv_hex: {iv_hex} \n\n"
+        f"ML-KEM decryption complete\n"
+        f"output_file: {output_file}\n\n"
+        f"sha256 of the file: {hashlib.sha256(plaintext).hexdigest()}\n"
     )

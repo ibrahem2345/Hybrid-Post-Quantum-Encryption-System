@@ -1,63 +1,51 @@
+"""
+ML-KEM pipeline, encryption side: ML-KEM-1024 (FIPS 203) + HKDF-SHA256 + AES-256-GCM.
+
+The sender encapsulates to the receiver's ML-KEM-1024 encapsulation key with
+this project's own implementation (Algorithms/ml_kem.py), derives the file key
+from the shared secret with HKDF, and encrypts the file with AES-256-GCM. The
+KEM ciphertext travels inside the container header, which GCM authenticates.
+
+As in v1.0 there is no sender authentication in this mode: anyone who has the
+receiver's public key can produce a valid file. Integrity against modification
+in transit is new: a modified file is rejected.
+"""
+import hashlib
 import os
-import base64
-import binascii
-from cryptography.hazmat.primitives import hashes, padding, serialization
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-from cryptography.hazmat.backends import default_backend
 
-from Algorithms.Kyber_module import *  # assumes encapsulate is imported from here
+from Algorithms import envelope, ml_kem
+
+PARAMS = ml_kem.ML_KEM_1024
 
 
-def kyber_aes_encrypt_file(kyber_public_key_file, input_file, iv_hex,):
-    kyber_params = KyberParams.kyber1024()
+def read_key_file(path: str, expected_size: int, what: str) -> bytes:
+    with open(path, "rb") as f:
+        data = f.read()
+    if len(data) != expected_size:
+        raise ValueError(f"{os.path.basename(path)} is not {what} "
+                         f"({expected_size} bytes expected, {len(data)} found)")
+    return data
 
-    # --- 1. Encapsulate and derive AES key ---
-    ct, aes_key = encapsulate(kyber_public_key_file, kyber_params)  # Returns (KyberCiphertext, AES key)
-    # if(key_size !=16 or key_size !=24 or key_size!=32):
-    #     raise ValueError("AES IV must be 16 bytes (32 hex characters)")
-    # --- 2. Decode hex IV and validate lengths ---
-    aes_iv = binascii.unhexlify(iv_hex)
-    if len(aes_key) != 32:
-        raise ValueError("Expected 32-byte AES key from Kyber, got something else")
-    if len(aes_iv) != 16:
-        raise ValueError("AES IV must be 16 bytes (32 hex characters)")
 
-    # --- 3. Read plaintext ---
-    with open(input_file, 'rb') as f:
+def kyber_aes_encrypt_file(kyber_public_key_file, input_file):
+    """Encrypt input_file for the owner of an ML-KEM-1024 encapsulation key."""
+    ek = read_key_file(kyber_public_key_file, PARAMS.ek_size, f"an {PARAMS.name} public key")
+    shared_secret, kem_ct = ml_kem.encaps(ek, PARAMS)
+    aes_key = envelope.derive_key(shared_secret, envelope.SUITE_ML_KEM_1024)
+
+    with open(input_file, "rb") as f:
         plaintext = f.read()
+    container = envelope.seal(envelope.SUITE_ML_KEM_1024, aes_key, kem_ct, plaintext)
 
-    # --- 4. Pad and encrypt with AES-256-CBC ---
-    padder = padding.PKCS7(128).padder()
-    padded_data = padder.update(plaintext) + padder.finalize()
+    path = envelope.output_folder(input_file, "_MLKEM")
+    output_file = os.path.join(path, f"{os.path.basename(input_file)}.enc")
+    with open(output_file, "wb") as f:
+        f.write(container)
 
-    cipher = Cipher(algorithms.AES(aes_key[:32]), modes.CBC(aes_iv), backend=default_backend())  # AES-256
-    encryptor = cipher.encryptor()
-    ciphertext = encryptor.update(padded_data) + encryptor.finalize()
-
-    # --- 5. Save outputs (ciphertext, ct, iv) ---
-    base_name = os.path.basename(input_file)
-    out_dir = "Encrypted Files"
-    os.makedirs(out_dir, exist_ok=True)
-
-    folder_name = os.path.splitext(base_name)[0]+ "_Kyber"
-    path = os.path.join(out_dir, folder_name)
-    os.makedirs(path, exist_ok=True)
-
-    with open(os.path.join(path, f"{base_name}.enc"), 'wb') as f:
-        f.write(base64.b64encode(ciphertext))
-
-    with open(os.path.join(path, f"{base_name}.ct"), 'wb') as f:
-        f.write(base64.b64encode(ct))
-
-    with open(os.path.join(path, f"{base_name}.iv"), 'wb') as f:
-        f.write(base64.b64encode(aes_iv))
-
-    aes_key_hex = binascii.hexlify(aes_key).decode()
-    iv_hex_out = iv_hex.lower()  # already provided as hex
-    ct_hex = binascii.hexlify(ct).decode()
     return (
-        f"Kyber-AES Encryption complete \n"
-        f"output_directory: {path} \n\n"
-        f"aes_key_hex: {aes_key_hex} \n\n"
-        f"iv_hex: {iv_hex_out} \n\n"
+        f"ML-KEM encryption complete\n"
+        f"suite: {envelope.SUITE_NAMES[envelope.SUITE_ML_KEM_1024]}\n"
+        f"output_file: {output_file} ({len(container)} bytes)\n\n"
+        f"KEM ciphertext: {len(kem_ct)} bytes\n\n"
+        f"sha256 of the file: {hashlib.sha256(plaintext).hexdigest()}\n"
     )

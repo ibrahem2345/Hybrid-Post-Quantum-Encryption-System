@@ -1,190 +1,159 @@
-"""End-to-end tests for the "AES CBC HYBRID" file pipeline.
+"""End-to-end tests for the RSA file pipeline ("RSA-OAEP + AES-GCM (signed)").
 
-Algorithms/AES_Hybrid_enc.py signs the SHA-256 digest of a file with the
-sender's RSA private key, encrypts ``length || signature || plaintext`` with
-AES-128-CBC and wraps the AES key with the receiver's RSA public key.
-Algorithms/AES_Hybrid_dec.py reverses the steps and verifies the signature.
-The RSA operations are textbook RSA (see test_rsa_textbook.py).
+Algorithms/AES_Hybrid_enc.py signs the file with RSA-PSS (bound to the
+receiver's key), encrypts signature and file with AES-256-GCM and wraps the
+key with RSA-OAEP; Algorithms/AES_Hybrid_dec.py reverses the steps. The output
+is one container file (Algorithms/envelope.py). Up to v1.0 this pipeline used
+textbook RSA and AES-128-CBC; those properties are now absent and the tests
+check that modifications are detected.
 """
-import base64
 import hashlib
 import os
-import random
 
 import pytest
-from cryptography.hazmat.primitives import padding
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from Algorithms import envelope
 from Algorithms.AES_Hybrid_dec import decrypt_hybrid_file
 from Algorithms.AES_Hybrid_enc import hybrid_encrypt_file
 
-AES_KEY_HEX = "8f1d2c3b4a5968778695a4b3c2d1e0ff"
-IV_HEX = "000102030405060708090a0b0c0d0e0f"
-SIGNATURE_FAILED = "Signature verification failed"
 
-
-def encrypt(work_dir, rsa_keys, name, data, key_hex=AES_KEY_HEX, iv_hex=IV_HEX):
-    """Encrypt data from sender to receiver; return (summary, path of the .enc file)."""
+def encrypt(work_dir, rsa_keys, name, data, receiver=None, sender=None):
+    receiver = receiver or rsa_keys.receiver
+    sender = sender or rsa_keys.sender
     source = work_dir / name
     source.write_bytes(data)
-    summary = hybrid_encrypt_file(rsa_keys.receiver.public_path, rsa_keys.sender.private_path,
-                                  str(source), key_hex, iv_hex)
+    summary = hybrid_encrypt_file(receiver.public_path, sender.private_path, str(source))
     stem = os.path.splitext(name)[0]
     return summary, work_dir / "Encrypted Files" / stem / f"{name}.enc"
 
 
-def decrypt(rsa_keys, enc_path):
-    return decrypt_hybrid_file(rsa_keys.receiver.private_path, rsa_keys.sender.public_path,
-                               str(enc_path))
+def decrypt(rsa_keys, enc_path, receiver=None, sender=None):
+    receiver = receiver or rsa_keys.receiver
+    sender = sender or rsa_keys.sender
+    return decrypt_hybrid_file(receiver.private_path, sender.public_path, str(enc_path))
 
 
-def modify_base64_file(path, index):
-    """Flip one bit of the binary content of a Base64-encoded file."""
-    raw = bytearray(base64.b64decode(path.read_bytes()))
-    raw[index] ^= 0x01
-    path.write_bytes(base64.b64encode(bytes(raw)))
+def load_private(path):
+    with open(path, "rb") as f:
+        return serialization.load_pem_private_key(f.read(), password=None)
 
 
-# ---------------------------------------------------------------- round trips
-
-@pytest.mark.parametrize("size", [0, 1, 15, 16, 1000])
+@pytest.mark.parametrize("size", [0, 1, 15, 16, 1000, 100_000])
 def test_round_trip(work_dir, rsa_keys, size):
-    data = random.Random(size).randbytes(size)
-    _, enc_path = encrypt(work_dir, rsa_keys, "document.bin", data)
-    decrypt(rsa_keys, enc_path)
-    assert (work_dir / "Decrypted Files" / "document.bin").read_bytes() == data
+    data = os.urandom(size)
+    _, enc = encrypt(work_dir, rsa_keys, "doc.bin", data)
+    summary = decrypt(rsa_keys, enc)
+    assert (work_dir / "Decrypted Files" / "doc.bin").read_bytes() == data
+    assert hashlib.sha256(data).hexdigest() in summary
 
 
-def test_round_trip_with_an_aes_key_that_starts_with_zero_bytes(work_dir, rsa_keys):
-    # Textbook RSA drops leading zero bytes; the unwrapping step restores them.
-    data = b"leading zeros in the key must survive the RSA wrapping"
-    _, enc_path = encrypt(work_dir, rsa_keys, "notes.txt", data,
-                          key_hex="0000000000a1b2c3d4e5f60718293a4b")
-    decrypt(rsa_keys, enc_path)
-    assert (work_dir / "Decrypted Files" / "notes.txt").read_bytes() == data
+def test_one_container_file_is_written(work_dir, rsa_keys):
+    summary, enc = encrypt(work_dir, rsa_keys, "report.pdf", b"%PDF-1.7 test")
+    assert sorted(p.name for p in enc.parent.iterdir()) == ["report.pdf.enc"]
+    assert enc.read_bytes()[:6] == b"HPQE\x02\x01"
+    assert "RSA-OAEP" in summary
+    # The key is never printed.
+    assert "aes_key" not in summary
 
 
-def test_output_files_and_summaries(work_dir, rsa_keys):
-    data = b"The quick brown fox jumps over the lazy dog"
-    digest = hashlib.sha256(data).hexdigest()
-
-    summary, enc_path = encrypt(work_dir, rsa_keys, "report.final.txt", data)
-    folder = work_dir / "Encrypted Files" / "report.final"
-    assert sorted(p.name for p in folder.iterdir()) == [
-        "report.final.txt.enc", "report.final.txt.iv", "report.final.txt.key.enc"]
-    assert enc_path.is_file()
-    assert digest in summary
-    # Quirk: the summary shown to the user also contains the AES key.
-    assert AES_KEY_HEX in summary
-
-    summary = decrypt(rsa_keys, enc_path)
-    assert digest in summary
-    assert AES_KEY_HEX in summary
-    assert (work_dir / "Decrypted Files" / "report.final.txt").read_bytes() == data
+def test_container_can_be_opened_with_independent_code(work_dir, rsa_keys):
+    data = b"independent check " * 10
+    _, enc = encrypt(work_dir, rsa_keys, "a.txt", data)
+    raw = enc.read_bytes()
+    length = int.from_bytes(raw[6:8], "big")
+    wrapped, nonce, ct = raw[8:8 + length], raw[8 + length:20 + length], raw[20 + length:]
+    assert length == 256                                   # RSA-2048 OAEP block
+    key = load_private(rsa_keys.receiver.private_path).decrypt(
+        wrapped, padding.OAEP(padding.MGF1(hashes.SHA256()), hashes.SHA256(), None))
+    inner = AESGCM(key).decrypt(nonce, ct, raw[:20 + length])
+    sig_len = int.from_bytes(inner[:4], "big")
+    assert inner[4 + sig_len:] == data
 
 
-def test_container_format_can_be_opened_independently(work_dir, rsa_keys):
-    """Check every part of the output with independent code (hashlib, pow, library AES)."""
-    data = random.Random(7).randbytes(300)
-    _, enc_path = encrypt(work_dir, rsa_keys, "payload.bin", data)
-    folder = enc_path.parent
-    aes_key, iv = bytes.fromhex(AES_KEY_HEX), bytes.fromhex(IV_HEX)
-
-    # .iv: the IV in Base64, stored in the clear.
-    assert base64.b64decode((folder / "payload.bin.iv").read_bytes(), validate=True) == iv
-
-    # .key.enc: the AES key as an integer raised to e modulo the receiver's n.
-    wrapped = base64.b64decode((folder / "payload.bin.key.enc").read_bytes(), validate=True)
-    assert len(wrapped) == 256
-    receiver = rsa_keys.receiver
-    assert int.from_bytes(wrapped, "big") == pow(int.from_bytes(aes_key, "big"), receiver.e, receiver.n)
-
-    # .enc: AES-128-CBC with PKCS#7 padding over length || signature || plaintext.
-    ciphertext = base64.b64decode(enc_path.read_bytes(), validate=True)
-    decryptor = Cipher(algorithms.AES(aes_key), modes.CBC(iv)).decryptor()
-    unpadder = padding.PKCS7(128).unpadder()
-    combined = unpadder.update(decryptor.update(ciphertext) + decryptor.finalize()) + unpadder.finalize()
-    assert int.from_bytes(combined[:4], "big") == 256
-    signature, plaintext = combined[4:260], combined[260:]
-    assert plaintext == data
-
-    # The signature is the SHA-256 digest raised to the sender's d (sign-then-encrypt).
-    sender = rsa_keys.sender
-    recovered = pow(int.from_bytes(signature, "big"), sender.e, sender.n)
-    assert recovered == int.from_bytes(hashlib.sha256(data).digest(), "big")
+def test_every_encryption_uses_a_fresh_key_and_nonce(work_dir, rsa_keys):
+    _, enc = encrypt(work_dir, rsa_keys, "same.txt", b"same")
+    first = enc.read_bytes()
+    _, enc = encrypt(work_dir, rsa_keys, "same.txt", b"same")
+    second = enc.read_bytes()
+    assert first[8:264] != second[8:264]          # RSA-OAEP is randomised
+    assert first[264:276] != second[264:276]      # fresh nonce
 
 
-# ---------------------------------------------------------------- rejection
+@pytest.mark.parametrize("position", [4, 5, 8, 100, 263, 264, 275, 276, -17, -1])
+def test_any_modified_byte_is_rejected(work_dir, rsa_keys, position):
+    _, enc = encrypt(work_dir, rsa_keys, "t.txt", b"tamper me" * 20)
+    raw = bytearray(enc.read_bytes())
+    raw[position] ^= 0x01
+    enc.write_bytes(bytes(raw))
+    with pytest.raises(ValueError):
+        decrypt(rsa_keys, enc)
+    assert not (work_dir / "Decrypted Files" / "t.txt").exists()
 
-def test_wrong_sender_public_key_is_rejected(work_dir, rsa_keys):
-    _, enc_path = encrypt(work_dir, rsa_keys, "document.bin", b"signed by the sender")
-    with pytest.raises(ValueError, match=SIGNATURE_FAILED):
-        decrypt_hybrid_file(rsa_keys.receiver.private_path, rsa_keys.outsider.public_path, str(enc_path))
-    assert not (work_dir / "Decrypted Files" / "document.bin").exists()
+
+def test_truncated_file_is_rejected(work_dir, rsa_keys):
+    _, enc = encrypt(work_dir, rsa_keys, "t.txt", b"data")
+    enc.write_bytes(enc.read_bytes()[:-1])
+    with pytest.raises(ValueError):
+        decrypt(rsa_keys, enc)
 
 
 def test_wrong_receiver_private_key_is_rejected(work_dir, rsa_keys):
-    # The unwrapped AES key is wrong, so either the padding check or the
-    # signature check fails; both raise ValueError.
-    _, enc_path = encrypt(work_dir, rsa_keys, "document.bin", b"for the receiver only")
-    with pytest.raises(ValueError):
-        decrypt_hybrid_file(rsa_keys.outsider.private_path, rsa_keys.sender.public_path, str(enc_path))
-    assert not (work_dir / "Decrypted Files" / "document.bin").exists()
+    _, enc = encrypt(work_dir, rsa_keys, "t.txt", b"data")
+    with pytest.raises(envelope.DecryptionError, match="unwrapped"):
+        decrypt(rsa_keys, enc, receiver=rsa_keys.outsider)
 
 
-@pytest.mark.parametrize("index, region", [
-    (40, "signature"),      # inside the encrypted signature
-    (600, "plaintext"),     # inside the encrypted file content
-])
-def test_tampered_ciphertext_fails_signature_verification(work_dir, rsa_keys, index, region):
-    data = random.Random(11).randbytes(1000)
-    _, enc_path = encrypt(work_dir, rsa_keys, "document.bin", data)
-    modify_base64_file(enc_path, index)
-    with pytest.raises(ValueError, match=SIGNATURE_FAILED):
-        decrypt(rsa_keys, enc_path)
-    assert not (work_dir / "Decrypted Files" / "document.bin").exists()
+def test_wrong_sender_public_key_is_rejected(work_dir, rsa_keys):
+    _, enc = encrypt(work_dir, rsa_keys, "t.txt", b"data")
+    with pytest.raises(ValueError, match="Signature verification failed"):
+        decrypt(rsa_keys, enc, sender=rsa_keys.outsider)
+    assert not (work_dir / "Decrypted Files" / "t.txt").exists()
 
 
-def test_tampered_last_block_is_rejected(work_dir, rsa_keys):
-    # Changing the final block breaks the padding or, failing that, the signature.
-    data = random.Random(12).randbytes(1000)
-    _, enc_path = encrypt(work_dir, rsa_keys, "document.bin", data)
-    modify_base64_file(enc_path, -1)
-    with pytest.raises(ValueError):
-        decrypt(rsa_keys, enc_path)
-    assert not (work_dir / "Decrypted Files" / "document.bin").exists()
+def test_signature_cannot_be_forwarded_to_another_receiver(work_dir, rsa_keys):
+    """The receiver decrypts a signed file and re-encrypts the inner part to a third party.
+
+    The signature covers the fingerprint of the original receiver's key, so the
+    third party's verification fails (surreptitious forwarding is prevented).
+    """
+    _, enc = encrypt(work_dir, rsa_keys, "t.txt", b"signed for the receiver")
+    raw = enc.read_bytes()
+    receiver_key = load_private(rsa_keys.receiver.private_path)
+    oaep = padding.OAEP(padding.MGF1(hashes.SHA256()), hashes.SHA256(), None)
+    key = receiver_key.decrypt(raw[8:264], oaep)
+    inner = AESGCM(key).decrypt(raw[264:276], raw[276:], raw[:276])
+
+    outsider_public = load_private(rsa_keys.outsider.private_path).public_key()
+    forwarded = envelope.seal(envelope.SUITE_RSA, key, outsider_public.encrypt(key, oaep), inner)
+    enc.write_bytes(forwarded)
+    with pytest.raises(ValueError, match="Signature verification failed"):
+        decrypt(rsa_keys, enc, receiver=rsa_keys.outsider)
 
 
-def test_tampered_iv_is_rejected(work_dir, rsa_keys):
-    # The IV only influences the first block, which holds the start of the signature.
-    _, enc_path = encrypt(work_dir, rsa_keys, "document.bin", b"integrity covers the IV as well")
-    modify_base64_file(enc_path.parent / "document.bin.iv", 8)
-    with pytest.raises(ValueError, match=SIGNATURE_FAILED):
-        decrypt(rsa_keys, enc_path)
+def test_file_of_another_mode_is_refused_with_a_clear_message(work_dir, rsa_keys):
+    enc = work_dir / "x.enc"
+    enc.write_bytes(envelope.seal(envelope.SUITE_ML_KEM_1024, bytes(32), bytes(1568), b"x"))
+    with pytest.raises(envelope.DecryptionError, match="ML-KEM-1024"):
+        decrypt(rsa_keys, enc)
 
 
-def test_tampered_wrapped_key_is_rejected(work_dir, rsa_keys):
-    _, enc_path = encrypt(work_dir, rsa_keys, "document.bin", b"key transport is not malleable here")
-    modify_base64_file(enc_path.parent / "document.bin.key.enc", 100)
-    with pytest.raises(ValueError):
-        decrypt(rsa_keys, enc_path)
-    assert not (work_dir / "Decrypted Files" / "document.bin").exists()
+def test_v1_files_are_refused(work_dir, rsa_keys):
+    enc = work_dir / "old.enc"
+    enc.write_bytes(b"U2FsdGVkX1+v1.0 Base64 ciphertext=")
+    with pytest.raises(envelope.DecryptionError, match="v1.0"):
+        decrypt(rsa_keys, enc)
 
 
-# ---------------------------------------------------------------- argument validation
-
-@pytest.mark.parametrize("key_hex, iv_hex", [
-    (AES_KEY_HEX[:30], IV_HEX),          # 15 bytes
-    (AES_KEY_HEX + "00", IV_HEX),        # 17 bytes
-    (AES_KEY_HEX * 2, IV_HEX),           # a 256-bit key is not accepted
-    (AES_KEY_HEX, IV_HEX[:30]),
-    ("not hexadecimal at all, sorry!!!", IV_HEX),
-    ("0123456789abcdef", IV_HEX),        # 16 text characters are only 8 bytes of hex
-])
-def test_key_and_iv_must_be_32_hex_characters(work_dir, rsa_keys, key_hex, iv_hex):
-    source = work_dir / "document.bin"
-    source.write_bytes(b"data")
-    with pytest.raises(ValueError):
-        hybrid_encrypt_file(rsa_keys.receiver.public_path, rsa_keys.sender.private_path,
-                            str(source), key_hex, iv_hex)
-    assert not (work_dir / "Encrypted Files").exists()
+def test_small_rsa_keys_are_refused(work_dir, rsa_keys, tmp_path):
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    small = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+    path = tmp_path / "small.pem"
+    path.write_bytes(small.public_key().public_bytes(serialization.Encoding.PEM,
+                                                     serialization.PublicFormat.SubjectPublicKeyInfo))
+    source = work_dir / "a.txt"
+    source.write_bytes(b"a")
+    with pytest.raises(ValueError, match="2048"):
+        hybrid_encrypt_file(str(path), rsa_keys.sender.private_path, str(source))

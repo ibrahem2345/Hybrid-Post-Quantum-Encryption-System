@@ -5,6 +5,7 @@ from tkinter import ttk
 import CONFIG as C
 from Algorithms.AES_Hybrid_enc import hybrid_encrypt_file
 from Algorithms.AES_Kyber_enc import kyber_aes_encrypt_file
+from Algorithms.AES_XWing_enc import xwing_encrypt_file
 from Algorithms.AES_file import process_and_save
 
 from Windows.encryption_forms import FORM_MAPPINGS
@@ -15,7 +16,8 @@ ENCRYPTION_FUNCTIONS = {
     "aes_encrypt": aes_encrypt,
     "process_and_save": process_and_save,
     "hybrid_encrypt_file" : hybrid_encrypt_file,
-    "kyber_aes_encrypt_file" : kyber_aes_encrypt_file
+    "kyber_aes_encrypt_file" : kyber_aes_encrypt_file,
+    "xwing_encrypt_file": xwing_encrypt_file,
 }
 
 
