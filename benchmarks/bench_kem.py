@@ -1,641 +1,402 @@
 #!/usr/bin/env python3
-"""Benchmark of this project's key-establishment and AES building blocks.
+"""Benchmark: RSA against ML-KEM and the hybrid KEM, in time and in bytes.
 
 Run from the repository root:
 
-    python benchmarks/bench_kem.py
-    python benchmarks/bench_kem.py --runs 50 --aes-kib 64 --out benchmarks/RESULTS.md
+    python benchmarks/bench_kem.py                         # print the report
+    python benchmarks/bench_kem.py --out benchmarks/RESULTS.md --charts docs/images
+    python benchmarks/bench_kem.py --quick                 # few runs, for a smoke test
 
-Two things are measured and printed as a Markdown report:
+What is measured:
 
-1. Key establishment.  RSA-2048 (key generation by the ``cryptography``
-   library, then this project's textbook ``rsa_encrypt`` / ``rsa_decrypt`` of
-   a 16-byte AES key, as in the RSA + AES pipeline) next to this project's
-   Kyber-style KEM with the kyber512, kyber768 and kyber1024 parameters:
-   time per operation and the sizes of keys and ciphertexts.
-2. Symmetric throughput.  The project's two from-scratch AES-128-CBC
-   implementations (text mode and file mode) next to the ``cryptography``
-   library's AES-128-CBC on the same buffer, with a check that each produces
-   the library's ciphertext.
+1. Key establishment, i.e. getting a 32-byte secret from sender to receiver:
+   key generation, encapsulation (or RSA-OAEP key wrap) and decapsulation (or
+   unwrap), for RSA-2048 and RSA-3072, X25519, ML-KEM-512/768/1024 and the
+   hybrid X25519 + ML-KEM-768 (X-Wing). Every scheme is measured in OpenSSL's
+   compiled implementation (through the `cryptography` library) where one
+   exists, and the from-scratch schemes of this project are measured as well.
+   The OpenSSL rows compare the algorithms; the rows of this project show what
+   the readable pure-Python code costs.
+2. Sizes of public keys, ciphertexts and private keys, which do not depend on
+   the implementation.
+3. The three file pipelines of the application on a 1 MiB file, and the
+   throughput of the project's from-scratch AES next to the library's AES-GCM.
 
-The code under test is educational Python written for readability.  The
-numbers describe this repository only; they say nothing about optimised
-implementations, and the Kyber-style KEM is not ML-KEM (FIPS 203).
-
-Only the packages in requirements.txt are needed.  All key and ciphertext
-files are created in a temporary directory that is removed at the end, and
-nothing is written to the repository unless ``--out FILE`` is given.
+Charts (PNG) need matplotlib (requirements-dev.txt); everything else needs only
+requirements.txt. Key files are created in a temporary directory.
 """
 import argparse
-import base64
-import collections
 import datetime
+import json
 import os
 import platform
-import shlex
 import statistics
-import subprocess
 import sys
 import tempfile
-import textwrap
 import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-# Importing the project must not leave __pycache__ directories in the repository.
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPO_ROOT))
 
 import cryptography  # noqa: E402
-import numpy  # noqa: E402
-from cryptography.hazmat.primitives import padding, serialization  # noqa: E402
-from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes  # noqa: E402
+from cryptography.hazmat.primitives import hashes, serialization  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import padding, rsa  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey  # noqa: E402
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: E402
 
-from Algorithms import AES, AES_file, AESdec, AESdec_file  # noqa: E402
-from Algorithms import Kyber_module as kyber  # noqa: E402
-from Algorithms.rsa_function import rsa_decrypt, rsa_encrypt  # noqa: E402
+from Algorithms import AES, hybrid_kem, ml_kem, x25519  # noqa: E402
 
-KYBER_PARAMETER_SETS = ("kyber512", "kyber768", "kyber1024")
+try:
+    from cryptography.hazmat.primitives.asymmetric import mlkem as openssl_mlkem
+except ImportError:          # cryptography < 47
+    openssl_mlkem = None
 
-# Sizes in bytes that FIPS 203 specifies for ML-KEM, in the order
-# (name, encapsulation key, decapsulation key, ciphertext, shared secret).
-# With k, du and dv taken from the parameter set they are 384*k + 32,
-# 768*k + 96 and 32*(du*k + dv).  They are quoted for reference only: nothing
-# in this script implements or measures ML-KEM.
-FIPS203_SIZES = {
-    "kyber512": ("ML-KEM-512", 800, 1632, 768, 32),
-    "kyber768": ("ML-KEM-768", 1184, 2400, 1088, 32),
-    "kyber1024": ("ML-KEM-1024", 1568, 3168, 1568, 32),
-}
-
-# Keys of the per-run measurements that feed the size table, in column order.
-SIZE_COLUMNS = ("public_size", "private_size", "ciphertext_size", "secret_size")
-TEXT_WIDTH = 100            # line width of the prose in the report
-
-RSA_BITS = 2048
-RSA_PUBLIC_EXPONENT = 65537
-AES_KEY_BYTES = 16
-# A call that takes well under a millisecond is repeated until one timed run
-# lasts about this long, and the average per call is recorded.
-FAST_CALL_TARGET_SECONDS = 0.02
-FAST_CALL_LIMIT = 1000
+RAW = serialization.Encoding.Raw
+DER = serialization.Encoding.DER
 
 
-# ---------------------------------------------------------------- timing helpers
-
-def timed(func, repeat=1):
-    """Call func() `repeat` times; return (last result, seconds per call)."""
-    result = None
+def timed(fn, runs, min_time=0.02):
+    """Median seconds per call over `runs` samples; fast calls are batched."""
+    fn()
     start = time.perf_counter()
-    for _ in range(repeat):
-        result = func()
-    return result, (time.perf_counter() - start) / repeat
-
-
-def repeats_for(func):
-    """Number of calls of a fast function that one timed run should contain."""
-    timed(func)                                   # the first call may include one-off costs
-    _, seconds = timed(func)
-    return max(1, min(FAST_CALL_LIMIT, int(FAST_CALL_TARGET_SECONDS / max(seconds, 1e-9))))
-
-
-def collect(cycle, runs):
-    """Call cycle() once as a discarded warm-up, then `runs` times.
-
-    cycle() returns a dict of measurements; the result maps each name to the
-    list of its values over the runs.
-    """
-    cycle()
-    samples = collections.defaultdict(list)
+    fn()
+    once = time.perf_counter() - start
+    batch = max(1, int(min_time / once)) if once < min_time else 1
+    samples = []
     for _ in range(runs):
-        for name, value in cycle().items():
-            samples[name].append(value)
-    return samples
+        start = time.perf_counter()
+        for _ in range(batch):
+            fn()
+        samples.append((time.perf_counter() - start) / batch)
+    return statistics.median(samples)
 
 
-def progress(message):
-    print(message, file=sys.stderr, flush=True)
+# ------------------------------------------------------------------ schemes
+
+def scheme_rsa(bits):
+    def setup():
+        return rsa.generate_private_key(public_exponent=65537, key_size=bits)
+    oaep = padding.OAEP(padding.MGF1(hashes.SHA256()), hashes.SHA256(), None)
+    key = setup()
+    pub = key.public_key()
+    secret = os.urandom(32)
+    wrapped = pub.encrypt(secret, oaep)
+    assert key.decrypt(wrapped, oaep) == secret
+    return {
+        "keygen": setup,
+        "encaps": lambda: pub.encrypt(secret, oaep),
+        "decaps": lambda: key.decrypt(wrapped, oaep),
+        "public": len(pub.public_bytes(DER, serialization.PublicFormat.SubjectPublicKeyInfo)),
+        "ciphertext": len(wrapped),
+        "private": len(key.private_bytes(DER, serialization.PrivateFormat.PKCS8,
+                                         serialization.NoEncryption())),
+    }
 
 
-# ---------------------------------------------------------------- key establishment
+def scheme_x25519_openssl():
+    key = X25519PrivateKey.generate()
+    pub = key.public_key()
 
-def bench_rsa(runs, workdir):
-    """RSA-2048: library key generation, then the project's textbook RSA on an AES key."""
-    public_path = os.path.join(workdir, "rsa_public.pem")
-    private_path = os.path.join(workdir, "rsa_private.pem")
-
-    def generate():
-        return rsa.generate_private_key(public_exponent=RSA_PUBLIC_EXPONENT, key_size=RSA_BITS)
-
-    def store(key):
-        """Write the pair in the PEM formats of the application's key-generation dialog."""
-        with open(private_path, "wb") as f:
-            f.write(key.private_bytes(
-                encoding=serialization.Encoding.PEM,
-                format=serialization.PrivateFormat.TraditionalOpenSSL,
-                encryption_algorithm=serialization.NoEncryption()))
-        with open(public_path, "wb") as f:
-            f.write(key.public_key().public_bytes(
-                encoding=serialization.Encoding.PEM,
-                format=serialization.PublicFormat.SubjectPublicKeyInfo))
-
-    def load_public():
-        with open(public_path, "rb") as f:
-            return serialization.load_pem_public_key(f.read()).public_numbers()
-
-    def load_private():
-        with open(private_path, "rb") as f:
-            return serialization.load_pem_private_key(f.read(), password=None).private_numbers()
-
-    numbers = generate().public_key().public_numbers()
-    wrap_repeat = repeats_for(lambda: rsa_encrypt(os.urandom(AES_KEY_BYTES), numbers.e, numbers.n))
-
-    def cycle():
-        key, keygen_seconds = timed(generate)
-        store(key)
-        # The RSA + AES pipeline reads e, n and d from the PEM files in the same way.
-        public, load_public_seconds = timed(load_public)
-        private, load_private_seconds = timed(load_private)
-        aes_key = os.urandom(AES_KEY_BYTES)
-        wrapped, wrap_seconds = timed(lambda: rsa_encrypt(aes_key, public.e, public.n), wrap_repeat)
-        unwrapped, unwrap_seconds = timed(
-            lambda: rsa_decrypt(wrapped, private.d, private.public_numbers.n))
-        return {
-            "keygen": keygen_seconds,
-            "encaps": wrap_seconds,
-            "decaps": unwrap_seconds,
-            "load_public": load_public_seconds,
-            "load_private": load_private_seconds,
-            "public_size": len(key.public_key().public_bytes(
-                encoding=serialization.Encoding.DER,
-                format=serialization.PublicFormat.SubjectPublicKeyInfo)),
-            "private_size": len(key.private_bytes(
-                encoding=serialization.Encoding.DER,
-                format=serialization.PrivateFormat.TraditionalOpenSSL,
-                encryption_algorithm=serialization.NoEncryption())),
-            "public_pem_size": os.path.getsize(public_path),
-            "private_pem_size": os.path.getsize(private_path),
-            "ciphertext_size": len(wrapped),
-            "secret_size": len(aes_key),
-            "agreed": unwrapped == aes_key,
-        }
-
-    samples = collect(cycle, runs)
-    samples["wrap_repeat"] = wrap_repeat
-    return samples
+    def encaps():
+        eph = X25519PrivateKey.generate()
+        return eph.exchange(pub), eph.public_key()
+    _, eph_pub = encaps()
+    return {"keygen": X25519PrivateKey.generate, "encaps": encaps,
+            "decaps": lambda: key.exchange(eph_pub), "public": 32, "ciphertext": 32, "private": 32}
 
 
-def bench_kyber(name, runs, workdir):
-    """The project's Kyber-style KEM through its file-based API."""
-    params = getattr(kyber.KyberParams, name)()
-    public_path = os.path.join(workdir, f"{name}_public.key")
-    private_path = os.path.join(workdir, f"{name}_private.key")
-    ciphertext_path = os.path.join(workdir, f"{name}.ct")
+def scheme_x25519_ours():
+    sk = x25519.generate_private_key()
+    pk = x25519.public_key(sk)
 
-    def cycle():
-        _, keygen_seconds = timed(lambda: kyber.keygen(public_path, private_path, params))
-        (ciphertext, sender_secret), encaps_seconds = timed(
-            lambda: kyber.encapsulate(public_path, params))
-        # decapsulate() expects a file holding the Base64 form of the ciphertext,
-        # which is how the Kyber pipeline of the application stores it.
-        with open(ciphertext_path, "wb") as f:
-            f.write(base64.b64encode(ciphertext))
-        receiver_secret, decaps_seconds = timed(
-            lambda: kyber.decapsulate(private_path, ciphertext_path, params))
-        return {
-            "keygen": keygen_seconds,
-            "encaps": encaps_seconds,
-            "decaps": decaps_seconds,
-            "public_size": os.path.getsize(public_path),
-            "private_size": os.path.getsize(private_path),
-            "ciphertext_size": len(ciphertext),
-            "secret_size": len(sender_secret),
-            "agreed": sender_secret == receiver_secret,
-        }
-
-    return collect(cycle, runs)
+    def encaps():
+        eph = x25519.generate_private_key()
+        return x25519.shared_secret(eph, pk), x25519.public_key(eph)
+    ss, ct = encaps()
+    assert x25519.shared_secret(sk, ct) == ss
+    return {"keygen": lambda: x25519.public_key(x25519.generate_private_key()), "encaps": encaps,
+            "decaps": lambda: x25519.shared_secret(sk, ct), "public": 32, "ciphertext": 32, "private": 32}
 
 
-# ---------------------------------------------------------------- symmetric throughput
-
-def library_encrypt(data, key, iv):
-    padder = padding.PKCS7(128).padder()
-    encryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
-    return encryptor.update(padder.update(data) + padder.finalize()) + encryptor.finalize()
-
-
-def library_decrypt(ciphertext, key, iv):
-    decryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
-    unpadder = padding.PKCS7(128).unpadder()
-    return unpadder.update(decryptor.update(ciphertext) + decryptor.finalize()) + unpadder.finalize()
-
-
-def text_mode_encrypt(data, key, iv):
-    return AES.aes_encrypt1(AES.pkcs7_pad(data), key, iv)
+def scheme_mlkem_openssl(name):
+    cls = {"ML-KEM-768": openssl_mlkem.MLKEM768PrivateKey,
+           "ML-KEM-1024": openssl_mlkem.MLKEM1024PrivateKey}[name]
+    key = cls.generate()
+    pub = key.public_key()
+    ss, ct = pub.encapsulate()
+    assert key.decapsulate(ct) == ss
+    p = ml_kem.PARAMETER_SETS[name]
+    return {"keygen": cls.generate, "encaps": pub.encapsulate, "decaps": lambda: key.decapsulate(ct),
+            "public": len(pub.public_bytes(RAW, serialization.PublicFormat.Raw)),
+            "ciphertext": len(ct), "private": p.dk_size}
 
 
-# (label, encrypt, decrypt).  Every function maps bytes to bytes, adds or
-# removes PKCS#7 padding and leaves out the Base64 step of the application.
-AES_IMPLEMENTATIONS = (
-    ("This project, text mode (`AES.py`, `AESdec.py`)",
-     text_mode_encrypt, AESdec.aes_decrypt_cbc),
-    ("This project, file mode (`AES_file.py`, `AESdec_file.py`)",
-     AES_file.aes_cbc_encrypt, AESdec_file.aes_cbc_decrypt),
-    ("`cryptography` library", library_encrypt, library_decrypt),
-)
+def scheme_mlkem_ours(name):
+    p = ml_kem.PARAMETER_SETS[name]
+    ek, dk = ml_kem.keygen(p)
+    key, c = ml_kem.encaps(ek, p)
+    assert ml_kem.decaps(dk, c, p) == key
+    return {"keygen": lambda: ml_kem.keygen(p), "encaps": lambda: ml_kem.encaps(ek, p),
+            "decaps": lambda: ml_kem.decaps(dk, c, p),
+            "public": len(ek), "ciphertext": len(c), "private": len(dk)}
 
 
-def bench_aes(size, runs):
-    """Encrypt and decrypt one random buffer with every implementation."""
-    data = os.urandom(size)
-    key = os.urandom(AES_KEY_BYTES)
-    iv = os.urandom(16)
-    reference = library_encrypt(data, key, iv)
-
-    results = []
-    for label, encrypt, decrypt in AES_IMPLEMENTATIONS:
-        progress(f"  {label.replace('`', '')} ...")
-        is_library = encrypt is library_encrypt
-        # One untimed pass: warm-up and correctness check.
-        ciphertext, seconds = timed(lambda: encrypt(data, key, iv))
-        round_trip = decrypt(ciphertext, key, iv) == data
-        repeat = 1
-        if seconds < FAST_CALL_TARGET_SECONDS:
-            repeat = repeats_for(lambda: encrypt(data, key, iv))
-        results.append({
-            "label": label,
-            "encrypt": [timed(lambda: encrypt(data, key, iv), repeat)[1] for _ in range(runs)],
-            "decrypt": [timed(lambda: decrypt(ciphertext, key, iv), repeat)[1] for _ in range(runs)],
-            "round_trip": round_trip,
-            "matches_library": None if is_library else ciphertext == reference,
-            "repeat": repeat,
-        })
-    return results
+def scheme_xwing_ours():
+    sk, pk = hybrid_kem.keygen()
+    ss, ct = hybrid_kem.encaps(pk)
+    assert hybrid_kem.decaps(sk, ct) == ss
+    return {"keygen": hybrid_kem.keygen, "encaps": lambda: hybrid_kem.encaps(pk),
+            "decaps": lambda: hybrid_kem.decaps(sk, ct),
+            "public": len(pk), "ciphertext": len(ct), "private": len(sk)}
 
 
-# ---------------------------------------------------------------- environment
-
-def cpu_description():
-    """CPU model name and whether the CPU reports running under a hypervisor."""
-    model, virtual = "", False
-    try:
-        with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                field, _, value = line.partition(":")
-                field = field.strip().lower()
-                if field == "model name" and not model:
-                    model = value.strip()
-                elif field == "flags":
-                    virtual = "hypervisor" in value.split()
-                    break
-    except OSError:
-        pass
-    if not model and sys.platform == "darwin":
-        try:
-            model = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True,
-                                   text=True, timeout=5, check=False).stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            pass
-    return model or platform.processor() or platform.machine() or "unknown", virtual
-
-
-def total_memory_gib():
-    try:
-        return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2 ** 30
-    except (AttributeError, ValueError, OSError):
-        return None
-
-
-def openssl_version():
-    try:
-        from cryptography.hazmat.backends.openssl.backend import backend
-        return backend.openssl_version_text()
-    except Exception:  # an optional detail; never fail the benchmark over it
-        return ""
-
-
-def environment_rows():
-    model, virtual = cpu_description()
-    cpu = f"{model}, {os.cpu_count()} logical CPUs"
-    if virtual:
-        cpu += ", virtual machine"
-    crypto = f"cryptography {cryptography.__version__}"
-    if openssl_version():
-        crypto += f" ({openssl_version()})"
+def build_schemes():
+    """(label, implementation, quantum-safe?, factory) in report order."""
     rows = [
-        ["Python", f"{platform.python_implementation()} {platform.python_version()}"],
-        ["Platform", platform.platform()],
-        ["CPU", cpu],
+        ("RSA-2048", "OpenSSL", "no", lambda: scheme_rsa(2048)),
+        ("RSA-3072", "OpenSSL", "no", lambda: scheme_rsa(3072)),
+        ("X25519", "OpenSSL", "no", scheme_x25519_openssl),
     ]
-    memory = total_memory_gib()
-    if memory is not None:
-        rows.append(["Memory", f"{memory:.1f} GiB"])
-    rows.append(["Libraries", f"numpy {numpy.__version__}, {crypto}"])
+    if openssl_mlkem is not None:
+        rows += [("ML-KEM-768", "OpenSSL", "yes", lambda: scheme_mlkem_openssl("ML-KEM-768")),
+                 ("ML-KEM-1024", "OpenSSL", "yes", lambda: scheme_mlkem_openssl("ML-KEM-1024"))]
+    rows += [
+        ("X25519", "this project", "no", scheme_x25519_ours),
+        ("ML-KEM-512", "this project", "yes", lambda: scheme_mlkem_ours("ML-KEM-512")),
+        ("ML-KEM-768", "this project", "yes", lambda: scheme_mlkem_ours("ML-KEM-768")),
+        ("ML-KEM-1024", "this project", "yes", lambda: scheme_mlkem_ours("ML-KEM-1024")),
+        ("X25519 + ML-KEM-768", "this project", "hybrid", scheme_xwing_ours),
+    ]
     return rows
 
 
-# ---------------------------------------------------------------- report
-
-def fmt(value):
-    """Three significant digits, without exponent notation."""
-    if value <= 0:
-        return "0"
-    decimals = 0
-    while decimals < 9 and value < 10 ** (2 - decimals):
-        decimals += 1
-    return f"{value:.{decimals}f}"
-
-
-def median_and_min_ms(seconds):
-    return [fmt(statistics.median(seconds) * 1000), fmt(min(seconds) * 1000)]
-
-
-def median_ms(seconds):
-    return fmt(statistics.median(seconds) * 1000)
+def bench_kems(runs):
+    results = []
+    for label, impl, pq, factory in build_schemes():
+        s = factory()
+        keygen_runs = max(3, runs // 3) if label.startswith("RSA") else runs
+        row = {"scheme": label, "implementation": impl, "quantum_safe": pq,
+               "keygen_ms": timed(s["keygen"], keygen_runs) * 1e3,
+               "encaps_ms": timed(s["encaps"], runs) * 1e3,
+               "decaps_ms": timed(s["decaps"], runs) * 1e3,
+               "public_bytes": s["public"], "ciphertext_bytes": s["ciphertext"],
+               "private_bytes": s["private"]}
+        results.append(row)
+        print(f"  {label:<22} {impl:<13} keygen {row['keygen_ms']:9.3f} ms  "
+              f"encaps {row['encaps_ms']:9.3f} ms  decaps {row['decaps_ms']:9.3f} ms", file=sys.stderr)
+    return results
 
 
-def size_range(sizes):
-    low, high = min(sizes), max(sizes)
-    return str(low) if low == high else f"{low}-{high}"
+# --------------------------------------------------------------- pipelines
+
+def bench_pipelines(runs, size):
+    from Algorithms.AES_Hybrid_dec import decrypt_hybrid_file
+    from Algorithms.AES_Hybrid_enc import hybrid_encrypt_file
+    from Algorithms.AES_Kyber_dec import kyber_aes_decrypt_file
+    from Algorithms.AES_Kyber_enc import kyber_aes_encrypt_file
+    from Algorithms.AES_XWing_dec import xwing_decrypt_file
+    from Algorithms.AES_XWing_enc import xwing_encrypt_file
+    from Windows.key_files import generate_key_pair
+
+    old_cwd = os.getcwd()
+    results = []
+    with tempfile.TemporaryDirectory() as tmp:
+        os.chdir(tmp)
+        try:
+            Path("data.bin").write_bytes(os.urandom(size))
+            keys = {kind: generate_key_pair(kind, "Keys") for kind in ("rsa", "mlkem", "hybrid")}
+            rsa_priv, rsa_pub = keys["rsa"]
+            cases = [
+                ("RSA-OAEP + RSA-PSS + AES-256-GCM",
+                 lambda: hybrid_encrypt_file(rsa_pub, rsa_priv, "data.bin"),
+                 lambda: decrypt_hybrid_file(rsa_priv, rsa_pub, "Encrypted Files/data/data.bin.enc"),
+                 "Encrypted Files/data/data.bin.enc"),
+                ("ML-KEM-1024 + AES-256-GCM",
+                 lambda: kyber_aes_encrypt_file(keys["mlkem"][1], "data.bin"),
+                 lambda: kyber_aes_decrypt_file(keys["mlkem"][0], "Encrypted Files/data_MLKEM/data.bin.enc"),
+                 "Encrypted Files/data_MLKEM/data.bin.enc"),
+                ("X25519 + ML-KEM-768 + AES-256-GCM",
+                 lambda: xwing_encrypt_file(keys["hybrid"][1], "data.bin"),
+                 lambda: xwing_decrypt_file(keys["hybrid"][0], "Encrypted Files/data_Hybrid/data.bin.enc"),
+                 "Encrypted Files/data_Hybrid/data.bin.enc"),
+            ]
+            for label, enc, dec, path in cases:
+                enc_ms = timed(enc, runs) * 1e3
+                dec_ms = timed(dec, runs) * 1e3
+                assert Path("Decrypted Files/data.bin").read_bytes() == Path("data.bin").read_bytes()
+                overhead = Path(path).stat().st_size - size
+                results.append({"pipeline": label, "encrypt_ms": enc_ms, "decrypt_ms": dec_ms,
+                                "overhead_bytes": overhead})
+        finally:
+            os.chdir(old_cwd)
+    return results
 
 
-def paragraph(text, initial_indent="", subsequent_indent=""):
-    """Re-flow prose to TEXT_WIDTH.  Words are never split: Markdown would show a space there."""
-    return textwrap.fill(" ".join(text.split()), width=TEXT_WIDTH, break_on_hyphens=False,
-                         break_long_words=False, initial_indent=initial_indent,
-                         subsequent_indent=subsequent_indent)
+def bench_aes(runs, kib):
+    text = "x" * (kib * 1024 - 1)
+    key, iv = "0123456789abcdef", "fedcba9876543210"
+    ours = timed(lambda: AES.aes_encrypt(text, key, iv), max(3, runs // 5), min_time=0)
+    data = text.encode()
+    gcm = AESGCM(os.urandom(32))
+    nonce = os.urandom(12)
+    lib = timed(lambda: gcm.encrypt(nonce, data, None), runs)
+    mb = len(data) / 1e6
+    return {"kib": kib, "from_scratch_mb_s": mb / ours, "library_gcm_mb_s": mb / lib}
 
 
-def bullet(text):
-    return paragraph(text, initial_indent="- ", subsequent_indent="  ")
+# ------------------------------------------------------------------ output
+
+def fmt_ms(v):
+    if v >= 100:
+        return f"{v:.0f} ms"
+    if v >= 1:
+        return f"{v:.1f} ms"
+    return f"{v * 1000:.0f} µs"
 
 
-def count(number, noun):
-    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
-
-
-def markdown_table(header, rows, numeric_from=1):
-    """A Markdown table with padded cells; columns from `numeric_from` on are right-aligned."""
-    table = [list(map(str, header))] + [list(map(str, row)) for row in rows]
-    widths = [max(4, max(len(row[i]) for row in table)) for i in range(len(header))]
-
-    def line(cells):
-        padded = [cell.rjust(widths[i]) if i >= numeric_from else cell.ljust(widths[i])
-                  for i, cell in enumerate(cells)]
-        return "| " + " | ".join(padded) + " |"
-
-    rule = ["-" * (widths[i] - 1) + ":" if i >= numeric_from else "-" * widths[i]
-            for i in range(len(header))]
-    return "\n".join([line(table[0]), "| " + " | ".join(rule) + " |"]
-                     + [line(row) for row in table[1:]])
-
-
-def kyber_label(name):
-    return f"Kyber-style KEM, {name} parameters (this project)"
-
-
-def render_header(command_line_arguments, elapsed_seconds):
-    command = shlex.join(["python", "benchmarks/bench_kem.py"] + command_line_arguments)
-    return [
+def report(kems, pipelines, aes, args):
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    lines = [
         "# Benchmark results",
         "",
-        f"Date: {datetime.date.today().isoformat()}",
+        f"Generated by `python benchmarks/bench_kem.py` on {now}: Python {platform.python_version()}, "
+        f"cryptography {cryptography.__version__} ({cryptography.hazmat.backends.default_backend().openssl_version_text()}), "
+        f"{platform.system()} {platform.machine()}, {os.cpu_count()} logical CPUs. "
+        f"Median of {args.runs} runs (RSA key generation: {max(3, args.runs // 3)}).",
         "",
-        "Command, run from the repository root:",
+        "## Key establishment",
         "",
-        f"    {command}",
+        "Time to generate a key pair, to encapsulate a 32-byte secret (RSA: wrap it with OAEP) and to "
+        "decapsulate it. Sizes in bytes; RSA public keys as DER SubjectPublicKeyInfo, RSA private keys "
+        "as DER PKCS#8, ML-KEM keys in the encoding of FIPS 203, the hybrid private key as its 32-byte seed.",
         "",
-        paragraph("""
-            **Read this first.** These numbers describe the educational code of this repository
-            on one machine. The Kyber-style KEM and the project's AES spend most of their time in
-            interpreted Python loops written for readability, without optimisation and without
-            constant-time behaviour, whereas the RSA row runs compiled code (OpenSSL for key
-            generation, CPython's built-in big-integer `pow` for wrap and unwrap). The timings
-            therefore say nothing about optimised production implementations of RSA, ML-KEM or
-            AES and must not be read as a comparison of the algorithms themselves. The Kyber-style
-            KEM is not ML-KEM (FIPS 203): it deviates from the standard and is not interoperable
-            with it, and the names kyber512, kyber768 and kyber1024 only identify the parameters
-            it uses. No security level is claimed for it, so the rows are not matched in strength.
-            The RSA wrap and unwrap are textbook RSA without padding."""),
+        "| Scheme | Implementation | Quantum-safe | Key generation | Encapsulate | Decapsulate "
+        "| Public key | Ciphertext | Private key |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for r in kems:
+        lines.append(f"| {r['scheme']} | {r['implementation']} | {r['quantum_safe']} | {fmt_ms(r['keygen_ms'])} "
+                     f"| {fmt_ms(r['encaps_ms'])} | {fmt_ms(r['decaps_ms'])} | {r['public_bytes']} "
+                     f"| {r['ciphertext_bytes']} | {r['private_bytes']} |")
+    lines += [
         "",
-        "## Environment",
+        f"## File pipelines on a {args.file_kib} KiB file",
         "",
-        markdown_table(["Item", "Value"], environment_rows(), numeric_from=2),
+        "| Pipeline | Encrypt | Decrypt | Bytes added to the file |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    for r in pipelines:
+        lines.append(f"| {r['pipeline']} | {fmt_ms(r['encrypt_ms'])} | {fmt_ms(r['decrypt_ms'])} "
+                     f"| {r['overhead_bytes']} |")
+    lines += [
         "",
-        paragraph(f"""
-            Timer: `time.perf_counter`, one process, one operation at a time. Every figure is the
-            median or the minimum over the stated number of runs, after one untimed warm-up run.
-            A call that takes well under a millisecond is repeated inside each run and averaged.
-            The whole benchmark took {elapsed_seconds:.0f} s."""),
+        f"## Symmetric encryption, {aes['kib']} KiB",
+        "",
+        "| Implementation | Throughput |",
+        "| --- | ---: |",
+        f"| This project's from-scratch AES-128-CBC (text mode) | {aes['from_scratch_mb_s']:.3f} MB/s |",
+        f"| `cryptography` AES-256-GCM (OpenSSL) | {aes['library_gcm_mb_s']:.0f} MB/s |",
         "",
     ]
+    return "\n".join(lines)
 
 
-def render_key_establishment(runs, kem):
-    rsa_samples = kem["rsa"]
-    rows = [("RSA-2048 (library key generation, textbook wrap and unwrap)", rsa_samples)]
-    rows += [(kyber_label(name), kem[name]) for name in KYBER_PARAMETER_SETS]
-    checks = sum(len(samples["agreed"]) for samples in kem.values())
-    passed = sum(sum(samples["agreed"]) for samples in kem.values())
+def charts(kems, out_dir):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
 
-    timing_table = markdown_table(
-        ["Scheme", "Key generation median (ms)", "min (ms)", "Encapsulate / wrap median (ms)",
-         "min (ms)", "Decapsulate / unwrap median (ms)", "min (ms)"],
-        [[label] + median_and_min_ms(samples["keygen"]) + median_and_min_ms(samples["encaps"])
-         + median_and_min_ms(samples["decaps"]) for label, samples in rows])
+    colors = ["#257de0", "#f47230", "#00b894"]       # validated categorical slots 1-3
+    text, grid = "#191919", "#e6e6e6"
+    plt.rcParams.update({"font.size": 10, "axes.edgecolor": grid, "axes.labelcolor": text,
+                         "xtick.color": "#666666", "ytick.color": text})
+    labels = [f"{r['scheme']} ({r['implementation']})" for r in kems]
+    out_dir.mkdir(parents=True, exist_ok=True)
 
-    size_rows = [["RSA-2048 (keys in DER encoding)"]
-                 + [size_range(rsa_samples[column]) for column in SIZE_COLUMNS]]
-    for name in KYBER_PARAMETER_SETS:
-        size_rows.append([kyber_label(name)]
-                         + [size_range(kem[name][column]) for column in SIZE_COLUMNS])
-        reference = FIPS203_SIZES[name]
-        size_rows.append([f"*{reference[0]}, FIPS 203 (reference value, not measured)*"]
-                         + [f"*{value}*" for value in reference[1:]])
-    size_table = markdown_table(
-        ["Scheme", "Public key (bytes)", "Private key (bytes)", "Ciphertext / wrapped key (bytes)",
-         "Secret carried (bytes)"], size_rows)
+    # 1. time per operation, log scale
+    fig, ax = plt.subplots(figsize=(9, 0.62 * len(kems) + 1.4), dpi=150)
+    height = 0.26
+    for i, (key, name) in enumerate([("keygen_ms", "Key generation"), ("encaps_ms", "Encapsulate / wrap"),
+                                     ("decaps_ms", "Decapsulate / unwrap")]):
+        ys = [y + (i - 1) * (height + 0.02) for y in range(len(kems))]
+        ax.barh(ys, [r[key] for r in kems], height=height, color=colors[i], label=name)
+    ax.set_xscale("log")
+    ax.set_yticks(range(len(kems)), labels)
+    ax.invert_yaxis()
+    ax.set_xlabel("milliseconds per operation (log scale, lower is better)")
+    ax.grid(axis="x", color=grid, linewidth=0.8)
+    ax.set_axisbelow(True)
+    for side in ("top", "right", "left"):
+        ax.spines[side].set_visible(False)
+    ax.legend(loc="lower left", bbox_to_anchor=(0, 1.0), ncol=3, frameon=False)
+    ax.set_title("Key establishment: time per operation", loc="left", color=text, fontweight="bold",
+                 pad=28)
+    fig.tight_layout()
+    fig.savefig(out_dir / "bench-time.png")
+    plt.close(fig)
 
-    return [
-        "## 1. Key establishment",
-        "",
-        f"Time per operation, {count(runs, 'run')}, a new key pair in every run.",
-        "",
-        timing_table,
-        "",
-        "What is timed:",
-        "",
-        bullet(f"""
-            RSA-2048 key generation is `rsa.generate_private_key(public_exponent={RSA_PUBLIC_EXPONENT},
-            key_size={RSA_BITS})` of the `cryptography` library, the call the application's
-            key-generation dialog makes. Its time varies from run to run because it searches for
-            random primes."""),
-        bullet(f"""
-            RSA wrap and unwrap are this project's `rsa_function.rsa_encrypt` and `rsa_decrypt` of
-            a random {AES_KEY_BYTES}-byte AES key, as in the RSA + AES pipeline: one modular
-            exponentiation with Python's built-in `pow`, with the full private exponent for the
-            unwrap (no CRT). The wrap was called {rsa_samples['wrap_repeat']} times per run and
-            averaged."""),
-        bullet(f"""
-            Loading the PEM key files, which the RSA + AES pipeline does before each of these
-            operations, is not included. Measured separately in the same runs, it took a median of
-            {median_ms(rsa_samples['load_public'])} ms for the public key and
-            {median_ms(rsa_samples['load_private'])} ms for the private key."""),
-        bullet("""
-            The Kyber-style rows are `Kyber_module.keygen`, `encapsulate` and `decapsulate`. The
-            module only offers a file-based API, so these figures include writing or reading the
-            key and ciphertext files in a temporary directory. The application uses the kyber1024
-            parameters."""),
-        bullet(f"""
-            In every run both sides were compared: {passed} of {checks} runs ended with the same
-            secret on both sides."""),
-        "",
-        "Sizes:",
-        "",
-        size_table,
-        "",
-        bullet("""
-            The rows in italics are the sizes that FIPS 203 specifies for ML-KEM (encapsulation
-            key, decapsulation key, ciphertext, shared secret). They are quoted for comparison and
-            were not measured; nothing in this repository implements ML-KEM."""),
-        bullet("""
-            The Kyber-style sizes are those of the key files written by `keygen` and of the
-            ciphertext returned by `encapsulate`. The ciphertext is larger than an ML-KEM
-            ciphertext because `KyberCiphertext.to_bytes` stores every coefficient in 12 bits,
-            although the coefficients were compressed to du or dv bits; ML-KEM packs them into du
-            and dv bits."""),
-        bullet(f"""
-            The RSA key sizes are DER encodings (SubjectPublicKeyInfo and PKCS#1 RSAPrivateKey); a
-            range means that the length differed between key pairs. The application stores the
-            same keys as PEM text files of {size_range(rsa_samples['public_pem_size'])} and
-            {size_range(rsa_samples['private_pem_size'])} bytes."""),
-        bullet("""
-            The RSA row carries a 16-byte AES-128 key chosen by the sender; the KEM rows produce a
-            32-byte shared secret, which the Kyber pipeline uses as an AES-256 key."""),
-        "",
-    ]
+    # 2. sizes (implementation-independent: one row per scheme)
+    seen, rows = set(), []
+    for r in kems:
+        if r["scheme"] not in seen:
+            seen.add(r["scheme"])
+            rows.append(r)
+    order = ["RSA-2048", "RSA-3072", "X25519", "ML-KEM-512", "ML-KEM-768", "ML-KEM-1024", "X25519 + ML-KEM-768"]
+    rows.sort(key=lambda r: order.index(r["scheme"]))
+    fig, ax = plt.subplots(figsize=(9, 0.55 * len(rows) + 1.4), dpi=150)
+    height = 0.38
+    for i, (key, name) in enumerate([("public_bytes", "Public key"), ("ciphertext_bytes", "Ciphertext")]):
+        ys = [y + (i - 0.5) * (height + 0.02) for y in range(len(rows))]
+        values = [r[key] for r in rows]
+        ax.barh(ys, values, height=height, color=colors[i], label=name)
+        for y, v in zip(ys, values):
+            ax.text(v + 15, y, str(v), va="center", fontsize=8, color=text)
+    ax.set_yticks(range(len(rows)), [r["scheme"] for r in rows])
+    ax.invert_yaxis()
+    ax.set_xlabel("bytes sent over the network (lower is better)")
+    ax.grid(axis="x", color=grid, linewidth=0.8)
+    ax.set_axisbelow(True)
+    for side in ("top", "right", "left"):
+        ax.spines[side].set_visible(False)
+    ax.legend(loc="lower left", bbox_to_anchor=(0, 1.0), ncol=2, frameon=False)
+    ax.set_title("Key establishment: public key and ciphertext size", loc="left", color=text,
+                 fontweight="bold", pad=28)
+    fig.tight_layout()
+    fig.savefig(out_dir / "bench-sizes.png")
+    plt.close(fig)
 
 
-def render_symmetric(size, runs, aes):
-    rows = []
-    for result in aes:
-        row = [result["label"]]
-        for direction in ("encrypt", "decrypt"):
-            throughput = size / statistics.median(result[direction]) / 1e6
-            row += median_and_min_ms(result[direction]) + [fmt(throughput)]
-        row.append({None: "reference", True: "yes", False: "no"}[result["matches_library"]])
-        rows.append(row)
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--runs", type=int, default=21, help="timed samples per operation")
+    parser.add_argument("--file-kib", type=int, default=1024, help="file size for the pipeline benchmark")
+    parser.add_argument("--aes-kib", type=int, default=16, help="buffer for the AES comparison")
+    parser.add_argument("--out", type=Path, help="also write the Markdown report here")
+    parser.add_argument("--json", type=Path, help="also write the raw results as JSON")
+    parser.add_argument("--charts", type=Path, help="directory for bench-time.png and bench-sizes.png")
+    parser.add_argument("--quick", action="store_true", help="3 runs and small inputs")
+    args = parser.parse_args()
+    if args.quick:
+        args.runs, args.file_kib, args.aes_kib = 3, 64, 2
 
-    out = [
-        "## 2. Symmetric throughput",
-        "",
-        paragraph(f"""
-            AES-128-CBC with PKCS#7 padding on one buffer of {size} random bytes
-            ({size // 1024} KiB), {count(runs, 'run')}. Throughput is the buffer size divided by
-            the median time (1 MB = 10^6 bytes)."""),
-        "",
-        markdown_table(["Implementation", "Encrypt median (ms)", "min (ms)", "MB/s",
-                        "Decrypt median (ms)", "min (ms)", "MB/s", "Same ciphertext as library"], rows),
-        "",
-        bullet("""
-            The same key, IV and buffer are used for every row. Padding is included; the Base64
-            encoding that the application applies to its output is not."""),
-        bullet("""
-            Text mode is timed through `AES.aes_encrypt1` (after `AES.pkcs7_pad`) and
-            `AESdec.aes_decrypt_cbc`, file mode through `AES_file.aes_cbc_encrypt` and
-            `AESdec_file.aes_cbc_decrypt`. Both expand the key again for every block and multiply
-            in GF(2^8) bit by bit."""),
-    ]
-    own = [result for result in aes if result["matches_library"] is not None]
-    if own and all(result["matches_library"] and result["round_trip"] for result in own):
-        out.append(bullet("""
-            Each from-scratch implementation produced exactly the library's ciphertext for this
-            key, IV and buffer, and its own decryption restored the buffer."""))
-    for result in aes:
-        if result["matches_library"] is None and result["repeat"] > 1:
-            out.append(bullet(f"""
-                The library call was repeated {result['repeat']} times per run and averaged."""))
-        if result["matches_library"] is False:
-            note = f"""{result['label']}: its ciphertext differs from the library's for the same
-                       key, IV and data, so it is not standard AES-128-CBC."""
-            if result["round_trip"]:
-                note += " Its own decryption restored the buffer."
-            out.append(bullet(note))
-        if not result["round_trip"]:
-            out.append(bullet(f"{result['label']}: decryption did NOT restore the original buffer."))
-    return out
+    print("key establishment ...", file=sys.stderr)
+    kems = bench_kems(args.runs)
+    print("file pipelines ...", file=sys.stderr)
+    pipelines = bench_pipelines(max(3, args.runs // 3), args.file_kib * 1024)
+    print("AES ...", file=sys.stderr)
+    aes = bench_aes(args.runs, args.aes_kib)
 
-
-def render_report(args, command_line_arguments, kem, aes, elapsed_seconds):
-    lines = (render_header(command_line_arguments, elapsed_seconds)
-             + render_key_establishment(args.runs, kem)
-             + render_symmetric(args.aes_kib * 1024, args.aes_runs, aes))
-    return "\n".join(lines) + "\n"
-
-
-# ---------------------------------------------------------------- command line
-
-def positive_int(text):
-    value = int(text)
-    if value < 1:
-        raise argparse.ArgumentTypeError("must be at least 1")
-    return value
-
-
-def parse_arguments(argv=None):
-    parser = argparse.ArgumentParser(
-        description="Benchmark this project's key establishment (RSA-2048 with textbook wrap/unwrap "
-                    "versus the educational Kyber-style KEM) and its from-scratch AES-128-CBC "
-                    "against the cryptography library. Prints a Markdown report.",
-        epilog="The code under test is educational; the timings say nothing about optimised "
-               "implementations, and the Kyber-style KEM is not ML-KEM (FIPS 203).")
-    parser.add_argument("--runs", type=positive_int, default=30, metavar="N",
-                        help="timed runs per scheme in the key-establishment table (default: 30)")
-    parser.add_argument("--aes-runs", type=positive_int, default=5, metavar="N",
-                        help="timed runs per AES implementation (default: 5)")
-    parser.add_argument("--aes-kib", type=positive_int, default=32, metavar="KIB",
-                        help="size of the AES test buffer in KiB (default: 32); the from-scratch "
-                             "cipher handles some tens of KiB per second")
-    parser.add_argument("--out", metavar="FILE",
-                        help="also write the Markdown report to FILE")
-    args = parser.parse_args(argv)
-    if args.out and not os.path.isdir(os.path.dirname(os.path.abspath(args.out))):
-        parser.error(f"the directory of --out does not exist: {args.out}")
-    return args
-
-
-def main(argv=None):
-    command_line_arguments = sys.argv[1:] if argv is None else list(argv)
-    args = parse_arguments(command_line_arguments)
-    started = time.perf_counter()
-
-    kem = {}
-    with tempfile.TemporaryDirectory(prefix="bench_kem_") as workdir:
-        progress(f"[1/2] key establishment, {args.runs} runs per scheme")
-        progress("  RSA-2048 ...")
-        kem["rsa"] = bench_rsa(args.runs, workdir)
-        for name in KYBER_PARAMETER_SETS:
-            progress(f"  Kyber-style KEM, {name} ...")
-            kem[name] = bench_kyber(name, args.runs, workdir)
-
-    progress(f"[2/2] AES-128-CBC, {args.aes_kib} KiB, {args.aes_runs} runs per implementation")
-    aes = bench_aes(args.aes_kib * 1024, args.aes_runs)
-
-    report = render_report(args, command_line_arguments, kem, aes, time.perf_counter() - started)
-    sys.stdout.write(report)
+    text = report(kems, pipelines, aes, args)
+    print(text)
     if args.out:
-        with open(args.out, "w", encoding="utf-8", newline="\n") as f:
-            f.write(report)
-        progress(f"report written to {args.out}")
-
-    failed = [name for name, samples in kem.items() if not all(samples["agreed"])]
-    failed += [result["label"] for result in aes if not result["round_trip"]]
-    if failed:
-        progress("ERROR: a round-trip check failed for: " + ", ".join(failed))
-        return 1
-    return 0
+        args.out.write_text(text + "\n", encoding="utf-8")
+    if args.json:
+        args.json.write_text(json.dumps({"kems": kems, "pipelines": pipelines, "aes": aes}, indent=1) + "\n")
+    if args.charts:
+        charts(kems, args.charts)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

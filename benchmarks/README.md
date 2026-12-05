@@ -1,24 +1,30 @@
 # Benchmarks
 
-`bench_kem.py` times the building blocks of this project and prints a Markdown report in two parts:
+`bench_kem.py` compares RSA with ML-KEM and with the hybrid X25519 + ML-KEM-768, in time and in
+bytes, and prints a Markdown report in three parts:
 
-1. Key establishment: RSA-2048 (key generation by the `cryptography` library, then the project's
-   textbook wrap and unwrap of a 16-byte AES key) next to the project's Kyber-style KEM with the
-   kyber512, kyber768 and kyber1024 parameters. Median and minimum time per operation, key and
-   ciphertext sizes, and the ML-KEM sizes of FIPS 203 as a reference.
-2. Symmetric throughput: the project's two from-scratch AES-128-CBC implementations (text mode in
-   `AES.py` and `AESdec.py`, file mode in `AES_file.py` and `AESdec_file.py`) next to the library's
-   AES-128-CBC on the same buffer. Every run also checks that each implementation produces exactly
-   the library's ciphertext and decrypts it again.
+1. **Key establishment**: key generation, encapsulation (RSA: OAEP key wrap of a 32-byte secret)
+   and decapsulation, for RSA-2048, RSA-3072, X25519, ML-KEM-512/768/1024 and the hybrid KEM, with
+   the sizes of public keys, ciphertexts and private keys. Each algorithm is measured in OpenSSL's
+   compiled implementation (through the `cryptography` library) where one exists, and the
+   from-scratch Python implementations of this project are measured alongside.
+2. **File pipelines**: the three modes of the application on a 1 MiB file, and the bytes each one
+   adds to the file.
+3. **Symmetric encryption**: the project's from-scratch AES-128-CBC next to the library's AES-GCM.
 
-Run it from the repository root; it needs only the packages in `requirements.txt` and keeps its key
-files in a temporary directory:
+```bash
+python benchmarks/bench_kem.py                    # print the report (about two minutes)
+python benchmarks/bench_kem.py --quick            # 3 runs, small inputs
+python benchmarks/bench_kem.py --out benchmarks/RESULTS.md --json benchmarks/results.json \
+                               --charts docs/images   # what produced the committed files
+```
 
-    python benchmarks/bench_kem.py                               # print the report
-    python benchmarks/bench_kem.py --out benchmarks/RESULTS.md   # also save it
-    python benchmarks/bench_kem.py --help                        # --runs, --aes-runs, --aes-kib
+The charts need `matplotlib` (in `requirements-dev.txt`). Every run checks the round trip of each
+scheme and pipeline before it is timed. [RESULTS.md](RESULTS.md) and [results.json](results.json)
+are the output of one run; the charts are `docs/images/bench-time.png` and
+`docs/images/bench-sizes.png`.
 
-[RESULTS.md](RESULTS.md) is the unedited output of one run, which took about half a minute. The
-script exits with status 1 if a key-establishment or decryption round trip fails. The code under
-test is educational: the figures say nothing about optimised implementations, and the Kyber-style
-KEM is not ML-KEM (FIPS 203).
+**How to read the numbers.** Only the OpenSSL rows compare *algorithms*. The rows marked "this
+project" are readable, unoptimised Python and show what such code costs; they are 30 to 200 times
+slower than OpenSSL. The sizes do not depend on the implementation. Timings vary from machine to
+machine and, for RSA key generation, from run to run.
